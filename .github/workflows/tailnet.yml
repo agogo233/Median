@@ -310,6 +310,11 @@ jobs:
       - name: Show emulator log on failure
         if: failure()
         run: cat "$RUNNER_TEMP/emulator.log"
+      - name: Show instrumentation test report on failure
+        if: failure()
+        run: |
+          find app/build/outputs/androidTest-results/connected -name '*.xml' -type f -print0 | xargs -0 -r cat
+          adb logcat -d -t 500 || true
       - name: Run Tailnet proxy policy tests
         run: |
           ./gradlew --no-daemon connectedDebugAndroidTest \
