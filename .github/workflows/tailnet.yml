@@ -75,7 +75,9 @@ jobs:
           go-version-file: tailnet/tsnet-android/go/go.mod
           cache: true
           cache-dependency-path: tailnet/tsnet-android/go/go.sum
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
       - name: Install Android toolchain
         run: |
           sdkmanager 'platforms;android-36' 'build-tools;35.0.0' 'ndk;28.0.13004108'
@@ -106,7 +108,9 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
       - name: Install Android SDK
         run: sdkmanager 'platforms;android-36' 'build-tools;35.0.0'
       - uses: gradle/actions/setup-gradle@v4
@@ -116,6 +120,8 @@ jobs:
         with:
           name: median-tailnet-aar
           path: tailnet/tsnet-android/out
+      - name: Enable shell entry points
+        run: chmod +x gradlew
       - name: Static checks
         run: bash tools/static_checks.sh
       - name: Assemble debug candidate

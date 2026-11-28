@@ -15,7 +15,7 @@ type reconnectWatcher struct {
 	n          *Node
 	interval   time.Duration
 	offlineFor time.Duration
-	stop       chan struct{}
+	stopCh     chan struct{}
 	stopOnce   sync.Once
 }
 
@@ -31,7 +31,7 @@ func (n *Node) startWatcher() {
 		n:          n,
 		interval:   5 * time.Second,
 		offlineFor: 20 * time.Second,
-		stop:       make(chan struct{}),
+		stopCh:     make(chan struct{}),
 	}
 	n.watcher = w
 	n.mu.Unlock()
@@ -50,7 +50,7 @@ func (n *Node) stopWatcher() {
 
 // stop terminates the loop; safe to call concurrently and repeatedly.
 func (w *reconnectWatcher) stop() {
-	w.stopOnce.Do(func() { close(w.stop) })
+	w.stopOnce.Do(func() { close(w.stopCh) })
 }
 
 // loop polls node liveness and triggers restarts after the node has been
@@ -64,7 +64,7 @@ func (w *reconnectWatcher) loop() {
 	var offlineSince time.Time
 	for {
 		select {
-		case <-w.stop:
+		case <-w.stopCh:
 			return
 		case <-time.After(w.interval):
 		}
@@ -76,10 +76,10 @@ func (w *reconnectWatcher) loop() {
 			gen := n.stopGen
 			n.mu.Unlock()
 			if state == StateError {
-				w.logf("watcher: previous restart failed, retrying start")
+				w.n.logf("watcher: previous restart failed, retrying start")
 				genCopy := gen
 				if err := n.startWithGen(&genCopy); err != nil {
-					w.logf("watcher: retry failed: %v", err)
+					w.n.logf("watcher: retry failed: %v", err)
 				}
 			}
 			// A user Stop() leaves StateClosed and the stop channel exits us;
@@ -190,7 +190,7 @@ func (n *Node) restartNode() error {
 	}
 	n.mu.Lock()
 	aborted = n.stopGen != gen
-	state := n.state
+	state = n.state
 	n.mu.Unlock()
 	if aborted {
 		// A user Stop() won mid-Start: it tore the new server down (Start

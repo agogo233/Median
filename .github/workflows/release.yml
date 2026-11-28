@@ -20,6 +20,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.13'
+      - name: Enable shell entry points
+        run: chmod +x gradlew tools/*.sh build.sh
       - name: Verify tag and app version
         run: ./tools/verify_release_tag.sh "$GITHUB_REF_NAME"
       - name: Restore signing key

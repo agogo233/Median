@@ -1226,12 +1226,12 @@ func (n *Node) Dial(host string, port int, timeoutMs int) (c *Conn, err error) {
 	}
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
 	ctx, cancel := context.WithTimeout(n.dialCtx(), timeout)
-	c, err := srv.Dial(ctx, "tcp", addr)
+	raw, err := srv.Dial(ctx, "tcp", addr)
 	if err != nil {
 		cancel()
 		return nil, fmt.Errorf("tsnetbridge: dial %s: %w", addr, err)
 	}
-	return &Conn{c: c, cancel: cancel, logf: n.logf}, nil
+	return &Conn{c: raw, cancel: cancel, logf: n.logf}, nil
 }
 
 func (n *Node) runningServer() *tsnet.Server {

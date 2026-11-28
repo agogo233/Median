@@ -40,7 +40,11 @@ func TestParseAndroidInterfaces(t *testing.T) {
 		t.Fatalf("expected 2 alt addrs, got %d", len(iface.AltAddrs))
 	}
 	ipnet, ok := iface.AltAddrs[0].(*net.IPNet)
-	if !ok || ipnet.IP.String() != "192.168.31.65" || ipnet.Mask.Size() != 24 {
+	ones, bits := 0, 0
+	if ok {
+		ones, bits = ipnet.Mask.Size()
+	}
+	if !ok || ipnet.IP.String() != "192.168.31.65" || ones != 24 || bits != 32 {
 		t.Errorf("bad v4 alt addr: %v", iface.AltAddrs[0])
 	}
 	ipa, ok := iface.AltAddrs[1].(*net.IPAddr)
