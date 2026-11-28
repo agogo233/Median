@@ -21,6 +21,7 @@ node tools/tests/main_connection_hints_behavior_test.js --jdk "${JAVA_HOME:-}"
 node tools/tests/home_customization_behavior_test.js --jdk "${JAVA_HOME:-}"
 node tools/tests/home_history_behavior_test.js --jdk "${JAVA_HOME:-}"
 node tools/tests/userscript_network_behavior_test.js --jdk "${JAVA_HOME:-}"
+node tools/tests/tailnet_network_policy_behavior_test.js --jdk "${JAVA_HOME:-}"
 node tools/tests/release_performance_behavior_test.js --jdk "${JAVA_HOME:-}"
 
 if rg -n 'addJavascriptInterface|MIXED_CONTENT_ALWAYS_ALLOW|setAllowFileAccess\(true\)|setAllowUniversalAccessFromFileURLs\(true\)|setInstanceFollowRedirects\(true\)' app/src/main; then
@@ -548,6 +549,11 @@ sh -n gradlew
 
 TMP="$(mktemp -d)"
 trap 'find "$TMP" -depth -delete' EXIT
+node tools/tests/bounded_file_reader_test.js --jdk "${JAVA_HOME:-}"
+node tools/tests/cookie_flush_behavior_test.js --jdk "${JAVA_HOME:-}"
+node tools/tests/main_media_capture_behavior_test.js --jdk "${JAVA_HOME:-}"
+node tools/tests/motion_behavior_test.js --jdk "${JAVA_HOME:-}"
+node tools/tests/request_interception_behavior_test.js --jdk "${JAVA_HOME:-}" --out "$TMP/request-interception"
 javac -encoding UTF-8 --release 17 -d "$TMP" \
   app/src/main/java/com/xinyv/median/UiText.java \
   tools/tests/UiTextSelfTest.java
@@ -683,6 +689,13 @@ javac -encoding UTF-8 --release 17 -d "$TMP" \
 java -cp "$TMP" com.xinyv.median.HomePageConfigSelfTest
 java -cp "$TMP" com.xinyv.median.LogoMarkupSelfTest
 tools/tests/userscript_js_syntax_test.sh
+rg -Fq 'private static boolean isDefaultRoute(String cidr)' app/src/tailnet/java/com/xinyv/median/tailnet/TailnetController.java
+rg -Fq 'skipDefaultRoutes && isDefaultRoute(route)' app/src/tailnet/java/com/xinyv/median/tailnet/TailnetController.java
+rg -Fq '!isDefaultRoute(route)' app/src/tailnet/java/com/xinyv/median/tailnet/TailnetController.java
+rg -Fq 'routesContainDefault(routes)' app/src/tailnet/java/com/xinyv/median/tailnet/TailnetController.java
+rg -Fq 'private boolean isInternalPage(WebView source)' app/src/main/java/com/xinyv/median/MainActivity.java
+rg -Fq 'private boolean isRestrictedTarget(URL target)' app/src/main/java/com/xinyv/median/AdaptiveDownloadService.java
+rg -Fq 'gateway.isTailnetInternalHost(host)' app/src/main/java/com/xinyv/median/AdaptiveDownloadService.java
 
 if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   git diff --check

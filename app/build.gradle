@@ -69,6 +69,11 @@ android {
                 assets.srcDir 'src/tailnet/assets'
             }
         }
+        androidTest {
+            if (medianTailnet) {
+                java.srcDir 'src/tailnet/androidTest/java'
+            }
+        }
     }
 
     compileOptions {

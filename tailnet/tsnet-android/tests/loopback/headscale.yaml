@@ -20,9 +20,7 @@ derp:
   auto_update_enabled: false
   paths: []
 disable_check_updates: true
-node:
-  ephemeral:
-    inactivity_timeout: 30m
+ephemeral_node_inactivity_timeout: 30m
 database:
   type: sqlite
   sqlite:
@@ -30,7 +28,6 @@ database:
 acme_url: ""
 tls_cert_path: ""
 tls_key_path: ""
-tls_allow_untrusted: false
 log:
   level: info
 dns:

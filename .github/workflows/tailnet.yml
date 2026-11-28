@@ -16,6 +16,11 @@ on:
       - 'app/src/main/AndroidManifest.xml'
       - 'app/proguard-rules.pro'
       - 'app/build.gradle'
+      - 'build.gradle'
+      - 'settings.gradle'
+      - 'gradle.properties'
+      - 'build.sh'
+      - 'tools/verify.sh'
       - 'tools/build_500kb_apk.sh'
       - 'tools/static_checks.sh'
       - 'tools/tests/**'
@@ -32,13 +37,23 @@ on:
         required: true
         default: true
         type: boolean
+      loopback_e2e:
+        description: Run the headscale loopback end-to-end matrix
+        required: false
+        default: false
+        type: boolean
+      headscale_version:
+        description: Pinned headscale version for loopback-e2e
+        required: false
+        default: v0.26.1
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
   group: tailnet-candidate
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   go-test:
@@ -54,6 +69,71 @@ jobs:
       - name: Go unit and race tests
         working-directory: tailnet/tsnet-android
         run: make test test-race
+      - name: Go vet
+        working-directory: tailnet/tsnet-android
+        run: (cd go && go vet ./...)
+      - name: Android arm64 cross-compile smoke
+        working-directory: tailnet/tsnet-android
+        run: make verify-android
+
+  loopback-e2e:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.loopback_e2e }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tailnet/tsnet-android/go/go.mod
+          cache: true
+          cache-dependency-path: tailnet/tsnet-android/go/go.sum
+      - name: Install headscale
+        env:
+          HEADSCALE_VERSION: ${{ inputs.headscale_version }}
+        run: |
+          set -euo pipefail
+          go install "github.com/juanfont/headscale/cmd/headscale@${HEADSCALE_VERSION}"
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Build loopback fixtures
+        working-directory: tailnet/tsnet-android/tests/loopback
+        run: |
+          set -euo pipefail
+          go build -o loopback .
+          (cd peer && go build -o ../peer/peer .)
+      - name: Start headscale control plane
+        run: |
+          set -euo pipefail
+          headscale serve -c tailnet/tsnet-android/tests/loopback/headscale.yaml > headscale.log 2>&1 &
+          echo $! > headscale.pid
+          sleep 5
+          headscale users create -c tailnet/tsnet-android/tests/loopback/headscale.yaml tester
+          key=$(headscale preauthkeys create -c tailnet/tsnet-android/tests/loopback/headscale.yaml --user 1 --reusable --expiration 24h | awk 'NR == 1 {print $1}')
+          test -n "$key"
+          echo "::add-mask::$key"
+          echo "PREAUTHKEY=$key" >> "$GITHUB_ENV"
+      - name: Start peer echo
+        run: |
+          set -euo pipefail
+          tailnet/tsnet-android/tests/loopback/peer/peer "$PREAUTHKEY" http://127.0.0.1:8080 > peer.log 2>&1 &
+          sleep 2
+      - name: Run full loopback matrix
+        working-directory: tailnet/tsnet-android/tests/loopback
+        env:
+          TS_TARGET_HOST: peer-echo
+          TS_TARGET_PORT: '8443'
+        run: |
+          set -euo pipefail
+          ./loopback full "$PREAUTHKEY" http://127.0.0.1:8080 node-a | tee loopback-result.txt
+      - name: Upload loopback logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: median-tailnet-loopback
+          if-no-files-found: warn
+          path: |
+            headscale.log
+            peer.log
+            tailnet/tsnet-android/tests/loopback/loopback-result.txt
 
   aar:
     runs-on: ubuntu-latest
@@ -150,14 +230,86 @@ jobs:
             cp app/build/outputs/apk/release/app-release.apk candidate/median-tailnet-release.apk
           fi
           sha256sum candidate/* | tee candidate/SHA256SUMS.txt
-      - name: Verify AAR is packaged
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_debug }}
+      - name: Verify packaged artifacts
         run: |
-          unzip -l candidate/median-tailnet-debug.apk | grep -q 'libgojni.so'
-          unzip -l candidate/median-tailnet-debug.apk | grep -q 'classes.*dex'
+          set -euo pipefail
+          for apk in candidate/*.apk; do
+            [ -e "$apk" ] || continue
+            echo "checking $apk"
+            unzip -l "$apk" | grep -F 'lib/arm64-v8a/libgojni.so' >/dev/null
+            unzip -l "$apk" | grep -E 'classes.*dex' >/dev/null
+            elf=$(unzip -p "$apk" lib/arm64-v8a/libgojni.so | file -)
+            printf '%s\n' "$elf" | grep -F 'ELF 64-bit' >/dev/null
+            printf '%s\n' "$elf" | grep -F 'ARM aarch64' >/dev/null
+            dex=$(unzip -Z1 "$apk" | grep -E '^classes.*\.dex$' | awk 'NR == 1 {print}')
+            test -n "$dex"
+            unzip -p "$apk" "$dex" | strings | grep -F 'TailnetController' >/dev/null
+          done
+          for aar in tailnet/tsnet-android/out/*.aar; do
+            [ -e "$aar" ] || continue
+            echo "checking $aar"
+            unzip -l "$aar" | grep -F 'classes.jar' >/dev/null
+            unzip -l "$aar" | grep -E 'jni/.*/libgojni.so' >/dev/null
+          done
       - name: Upload candidates
         uses: actions/upload-artifact@v4
         with:
           name: median-tailnet-candidate
           if-no-files-found: error
           path: candidate/
+
+  instrumentation:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_debug }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    needs: [aar, app]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+      - uses: actions/download-artifact@v4
+        with:
+          name: median-tailnet-aar
+          path: tailnet/tsnet-android/out
+      - name: Enable shell entry points
+        run: chmod +x gradlew
+      - name: Install Android emulator image
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          AVDMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" 'platforms;android-36' 'build-tools;35.0.0' 'platform-tools' 'emulator' 'system-images;android-35;google_apis;x86_64'
+          echo no | "$AVDMANAGER" create avd --force --name median-ci --package 'system-images;android-35;google_apis;x86_64'
+      - name: Start emulator
+        run: |
+          sudo chmod 666 /dev/kvm || true
+          nohup emulator -avd median-ci -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          timeout 300 adb wait-for-device
+          timeout 240 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = "1" ]; do sleep 2; done'
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+      - name: Run Tailnet proxy policy tests
+        run: |
+          ./gradlew --no-daemon connectedDebugAndroidTest \
+            -PmedianTailnet=true \
+            -PmedianTailnetAar=tailnet/tsnet-android/out/tsnetbridge-debug.aar \
+            -Pandroid.testInstrumentationRunnerArguments.class=com.xinyv.median.tailnet.TailnetProxyPolicyTest
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: median-tailnet-instrumentation-${{ github.run_id }}
+          if-no-files-found: warn
+          path: |
+            app/build/reports/androidTests/connected/
+            app/build/outputs/androidTest-results/connected/
+            ${{ runner.temp }}/emulator.log

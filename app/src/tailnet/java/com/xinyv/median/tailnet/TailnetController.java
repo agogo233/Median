@@ -676,7 +676,7 @@ final class TailnetController implements TailnetGateway {
             failProxy("当前 WebView 不支持代理覆盖");
             return;
         }
-        boolean allTraffic = exitNode.length() > 0 || !dnsOk || !routesOk;
+        boolean allTraffic = exitNode.length() > 0 || !dnsOk || !routesOk || routesContainDefault(routes);
         if (!allTraffic && !WebViewFeature.isFeatureSupported(
                 WebViewFeature.PROXY_OVERRIDE_REVERSE_BYPASS)) {
             allTraffic = true;
@@ -785,7 +785,8 @@ final class TailnetController implements TailnetGateway {
             JSONArray routes = new JSONArray(json);
             for (int i = 0; i < routes.length(); i++) {
                 String route = routes.optString(i, "").trim();
-                if (route.length() > 0 && route.indexOf('/') > 0) builder.addBypassRule(route);
+                if (route.length() > 0 && route.indexOf('/') > 0 && !isDefaultRoute(route))
+                    builder.addBypassRule(route);
             }
             return true;
         } catch (Exception ignored) {
@@ -801,6 +802,19 @@ final class TailnetController implements TailnetGateway {
         if (domain.length() == 0 || domain.startsWith("~") || domain.indexOf('/') >= 0
                 || domain.indexOf(' ') >= 0) return false;
         return host.equals(domain) || host.endsWith("." + domain);
+    }
+
+    private static boolean routesContainDefault(String json) {
+        if (json == null || json.length() == 0) return false;
+        try {
+            JSONArray routes = new JSONArray(json);
+            for (int i = 0; i < routes.length(); i++) {
+                if (isDefaultRoute(routes.optString(i, "").trim())) return true;
+            }
+        } catch (Exception ignored) {
+            return false;
+        }
+        return false;
     }
 
     private static boolean isDefaultRoute(String cidr) {
