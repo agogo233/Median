@@ -236,14 +236,14 @@ jobs:
           for apk in candidate/*.apk; do
             [ -e "$apk" ] || continue
             echo "checking $apk"
-            unzip -l "$apk" | grep -F 'lib/arm64-v8a/libgojni.so' >/dev/null
-            unzip -l "$apk" | grep -E 'classes.*dex' >/dev/null
-            elf=$(unzip -p "$apk" lib/arm64-v8a/libgojni.so | file -)
-            printf '%s\n' "$elf" | grep -F 'ELF 64-bit' >/dev/null
-            printf '%s\n' "$elf" | grep -F 'ARM aarch64' >/dev/null
+            so=$(unzip -Z1 "$apk" | grep -E '^lib/arm64-v8a/libgojni\.so$' | awk 'NR == 1 {print}')
+            test -n "$so" || { echo "missing arm64 libgojni.so in $apk"; exit 1; }
+            elf=$(unzip -p "$apk" "$so" | file -)
+            printf '%s\n' "$elf" | grep -F 'ELF 64-bit' >/dev/null || { echo "not an ELF: $elf"; exit 1; }
+            printf '%s\n' "$elf" | grep -F 'ARM aarch64' >/dev/null || { echo "not arm64: $elf"; exit 1; }
             dex=$(unzip -Z1 "$apk" | grep -E '^classes.*\.dex$' | awk 'NR == 1 {print}')
-            test -n "$dex"
-            unzip -p "$apk" "$dex" | strings | grep -F 'TailnetController' >/dev/null
+            test -n "$dex" || { echo "missing classes dex in $apk"; exit 1; }
+            unzip -p "$apk" "$dex" | strings | grep -F 'TailnetController' >/dev/null || { echo "TailnetController missing from $dex"; exit 1; }
           done
           for aar in tailnet/tsnet-android/out/*.aar; do
             [ -e "$aar" ] || continue
