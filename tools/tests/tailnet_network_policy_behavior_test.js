@@ -36,10 +36,11 @@ save('com/xinyv/median/UserScriptStore.java', 'package com.xinyv.median;final cl
 save('com/xinyv/median/TailnetNetworkPolicyRegression.java', String.raw`package com.xinyv.median;
 import android.content.Context;import android.os.Handler;import android.webkit.CookieManager;import android.webkit.WebView;
 import com.xinyv.median.tailnet.TailnetGateway;import org.json.*;
-import java.io.*;import java.net.*;import java.nio.charset.StandardCharsets;import java.nio.file.*;import java.util.*;import java.util.concurrent.*;
+import java.io.*;import java.net.*;import java.nio.charset.StandardCharsets;import java.nio.file.*;import java.security.Security;import java.util.*;import java.util.concurrent.*;
 public final class TailnetNetworkPolicyRegression {
  private static final String TOKEN="0123456789abcdef0123456789abcdef",SCRIPT="tailnet-policy";
- private static final Map<String,Queue<Spec>> routes=new HashMap<>();private static final List<Spec> opened=new ArrayList<>();private static final List<Proxy> proxies=new ArrayList<>();
+ private static final Map<String,Queue<Spec>> routes=new HashMap<>(); private static final List<FakeConnection> opened=new ArrayList<>();private static final List<Proxy> proxies=new ArrayList<>();
+
  static void check(boolean value,String message){if(!value)throw new AssertionError(message);}
  static boolean okay(String result){return result!=null&&result.contains("\"ok\":true");}
  static boolean event(Host host,String name){return host.events().contains(",\""+name+"\",");}
