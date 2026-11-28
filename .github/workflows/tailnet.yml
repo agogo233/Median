@@ -307,6 +307,12 @@ jobs:
           adb shell settings put global window_animation_scale 0
           adb shell settings put global transition_animation_scale 0
           adb shell settings put global animator_duration_scale 0
+      - name: Run Tailnet proxy policy tests
+        run: |
+          ./gradlew --no-daemon connectedDebugAndroidTest \
+            -PmedianTailnet=true \
+            -PmedianTailnetAar=tailnet/tsnet-android/out/tsnetbridge-debug.aar \
+            -Pandroid.testInstrumentationRunnerArguments.class=com.xinyv.median.tailnet.TailnetProxyPolicyTest
       - name: Show emulator log on failure
         if: failure()
         run: cat "$RUNNER_TEMP/emulator.log"
@@ -315,12 +321,6 @@ jobs:
         run: |
           find app/build/outputs/androidTest-results/connected -name '*.xml' -type f -print0 | xargs -0 -r cat
           adb logcat -d -t 500 || true
-      - name: Run Tailnet proxy policy tests
-        run: |
-          ./gradlew --no-daemon connectedDebugAndroidTest \
-            -PmedianTailnet=true \
-            -PmedianTailnetAar=tailnet/tsnet-android/out/tsnetbridge-debug.aar \
-            -Pandroid.testInstrumentationRunnerArguments.class=com.xinyv.median.tailnet.TailnetProxyPolicyTest
       - name: Upload reports
         if: always()
         uses: actions/upload-artifact@v4
