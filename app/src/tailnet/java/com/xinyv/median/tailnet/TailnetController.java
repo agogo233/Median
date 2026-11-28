@@ -270,7 +270,11 @@ final class TailnetController implements TailnetGateway {
             }
 
             String host = randomLoopbackHost();
-            int port = Tsnetbridge.startHTTPProxyOn(host, 0);
+            long boundPort = Tsnetbridge.startHTTPProxyOn(host, 0);
+            if (boundPort <= 0 || boundPort > 65535) {
+                throw new IllegalStateException("HTTP proxy port out of range: " + boundPort);
+            }
+            int port = (int) boundPort;
             String dns = "";
             String routes = "[]";
             boolean dnsOk = false;
