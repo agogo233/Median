@@ -241,9 +241,16 @@ jobs:
             elf=$(unzip -p "$apk" "$so" | file -)
             printf '%s\n' "$elf" | grep -F 'ELF 64-bit' >/dev/null || { echo "not an ELF: $elf"; exit 1; }
             printf '%s\n' "$elf" | grep -F 'ARM aarch64' >/dev/null || { echo "not arm64: $elf"; exit 1; }
-            dex=$(unzip -Z1 "$apk" | grep -E '^classes.*\.dex$' | awk 'NR == 1 {print}')
-            test -n "$dex" || { echo "missing classes dex in $apk"; exit 1; }
-            unzip -p "$apk" "$dex" | strings | grep -F 'TailnetController' >/dev/null || { echo "TailnetController missing from $dex"; exit 1; }
+            found_dex=0
+            for dex in $(unzip -Z1 "$apk" | grep -E '^classes.*\.dex$'); do
+              found_dex=1
+              if unzip -p "$apk" "$dex" | strings | grep -F 'TailnetController' >/dev/null; then
+                found_class=1
+                break
+              fi
+            done
+            test "$found_dex" = 1 || { echo "missing classes dex in $apk"; exit 1; }
+            test "${found_class:-0}" = 1 || { echo "TailnetController missing from $apk"; exit 1; }
           done
           for aar in tailnet/tsnet-android/out/*.aar; do
             [ -e "$aar" ] || continue
