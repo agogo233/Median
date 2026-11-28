@@ -120,6 +120,8 @@ jobs:
         with:
           name: median-tailnet-aar
           path: tailnet/tsnet-android/out
+      - name: Install static check dependency
+        run: sudo apt-get update && sudo apt-get install -y ripgrep
       - name: Enable shell entry points
         run: chmod +x gradlew
       - name: Static checks

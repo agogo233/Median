@@ -22,6 +22,8 @@ jobs:
         with:
           gradle-version: '8.13'
           cache-read-only: ${{ github.event_name == 'pull_request' }}
+      - name: Install static check dependency
+        run: sudo apt-get update && sudo apt-get install -y ripgrep
       - name: Enable shell entry points
         run: chmod +x gradlew tools/*.sh tools/tests/*.sh
       - name: Static security checks
