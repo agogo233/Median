@@ -1,0 +1,385 @@
+package tsnetbridge
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// httpProxyServer is a minimal HTTP proxy bound to a caller-selected loopback
+// address. WebView's androidx.webkit ProxyConfig only supports HTTP proxies
+// (host:port, no SOCKS scheme), so the WebView path uses this proxy. CONNECT is
+// used for https://; absolute-form plain HTTP requests are forwarded as
+// one-shot upstream requests. Every target is dialed through the tsnet node.
+//
+// Security: Android loopback is shared by ordinary apps, so a loopback listener
+// is not an authentication boundary. The Android controller picks a random
+// 127/8 address and an ephemeral port to make accidental discovery unlikely,
+// but a malicious app that finds the listener can still use it. Keep this
+// defense-in-depth property and treat stronger proof (UID/VpnService) as future
+// work; do not describe the listener as app-isolated.
+
+// httpHandshakeTimeout caps the request-read phase so a stuck client cannot
+// pin a goroutine forever.
+const httpHandshakeTimeout = 30 * time.Second
+
+// maxHTTPProxyConns bounds accepted-but-unfinished proxy connections so a
+// local port scanner cannot exhaust file descriptors or goroutines.
+const maxHTTPProxyConns = 256
+
+type httpProxyServer struct {
+	ln     net.Listener
+	node   *Node
+	wg     sync.WaitGroup
+	mu     sync.Mutex
+	closed bool
+	conns  map[net.Conn]struct{}
+}
+
+// StartHTTPProxy starts a local HTTP CONNECT proxy on 127.0.0.1.
+// Returns the actual bound port (0 picks an ephemeral port).
+func (n *Node) StartHTTPProxy(listenPort int) (int, error) {
+	return n.StartHTTPProxyOn("127.0.0.1", listenPort)
+}
+
+// StartHTTPProxyOn starts a local HTTP CONNECT proxy on an IPv4 loopback
+// address. listenHost must be a 127/8 IP literal; an empty value defaults to
+// 127.0.0.1. Returns the actual bound port (0 picks an ephemeral port).
+func (n *Node) StartHTTPProxyOn(listenHost string, listenPort int) (int, error) {
+	port, err := n.startHTTPProxyInner(listenHost, listenPort)
+	if err != nil {
+		return 0, err
+	}
+	n.resetDataPlaneErrors()
+	return port, nil
+}
+
+func normalizeLoopbackHost(raw string) (string, error) {
+	host := strings.TrimSpace(raw)
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || ip.To4() == nil || !ip.IsLoopback() {
+		return "", bridgeErr(CodeListenFail, "http proxy host must be IPv4 loopback", nil)
+	}
+	return ip.String(), nil
+}
+
+func (n *Node) startHTTPProxyInner(listenHost string, listenPort int) (int, error) {
+	host, err := normalizeLoopbackHost(listenHost)
+	if err != nil {
+		return 0, err
+	}
+	listenHost = host
+	if n.dialOverride == nil && n.runningServer() == nil {
+		return 0, ErrNotRunning
+	}
+	// Same lock discipline as startSocks5Inner: liveness check, listener
+	// creation, install and desired-state recording under one n.mu hold.
+	n.mu.Lock()
+	if n.state != StateRunning && n.dialOverride == nil {
+		n.mu.Unlock()
+		return 0, ErrNotRunning
+	}
+	if n.httpProxy != nil {
+		n.mu.Unlock()
+		return 0, bridgeErr(CodeAlreadyRun, "http proxy already running", nil)
+	}
+	ln, err := net.Listen("tcp", net.JoinHostPort(listenHost, strconv.Itoa(listenPort)))
+	if err != nil {
+		n.mu.Unlock()
+		return 0, bridgeErr(CodeListenFail, "http proxy listen", err)
+	}
+	s := &httpProxyServer{ln: ln, node: n, conns: make(map[net.Conn]struct{})}
+	n.httpProxy = s
+	n.wantHttp = true
+	n.wantHttpHost = listenHost
+	n.wantHttpPort = ln.Addr().(*net.TCPAddr).Port
+	n.mu.Unlock()
+	s.wg.Add(1)
+	go s.serve()
+	return ln.Addr().(*net.TCPAddr).Port, nil
+}
+
+// StopHTTPProxy stops the local HTTP proxy if running.
+func (n *Node) StopHTTPProxy() {
+	n.mu.Lock()
+	s := n.httpProxy
+	n.httpProxy = nil
+	n.wantHttp = false
+	n.wantHttpHost = ""
+	n.wantHttpPort = 0
+	n.mu.Unlock()
+	if s != nil {
+		s.Close()
+	}
+}
+
+func (s *httpProxyServer) Close() {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.closed = true
+	ln := s.ln
+	conns := make([]net.Conn, 0, len(s.conns))
+	for c := range s.conns {
+		conns = append(conns, c)
+	}
+	s.mu.Unlock()
+	if ln != nil {
+		ln.Close()
+	}
+	for _, c := range conns {
+		_ = c.Close()
+	}
+}
+
+func (s *httpProxyServer) track(c net.Conn) bool {
+	s.mu.Lock()
+	if s.closed || len(s.conns) >= maxHTTPProxyConns {
+		s.mu.Unlock()
+		_ = c.Close()
+		return false
+	}
+	s.conns[c] = struct{}{}
+	s.mu.Unlock()
+	return true
+}
+
+func (s *httpProxyServer) untrack(c net.Conn) {
+	s.mu.Lock()
+	delete(s.conns, c)
+	s.mu.Unlock()
+}
+
+func (s *httpProxyServer) serve() {
+	defer s.wg.Done()
+	const minBackoff = 100 * time.Millisecond
+	const maxBackoff = time.Second
+	backoff := minBackoff
+	logged := false
+	for {
+		c, err := s.ln.Accept()
+		if err != nil {
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
+			// Transient accept failures must not kill the proxy: the WebView
+			// would keep hitting a port nothing serves.
+			if !logged && s.node != nil {
+				s.node.logf("http proxy: transient accept error: %v", err)
+				logged = true
+			}
+			time.Sleep(backoff)
+			backoff *= 2
+			if backoff > maxBackoff {
+				backoff = maxBackoff
+			}
+			continue
+		}
+		logged = false
+		backoff = minBackoff
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			defer func() {
+				if r := recover(); r != nil && s.node != nil {
+					s.node.logf("http proxy: handle panic: %v", r)
+				}
+			}()
+			s.handle(c)
+		}()
+	}
+}
+
+func (s *httpProxyServer) handle(c net.Conn) {
+	if !s.track(c) {
+		return
+	}
+	defer s.untrack(c)
+	defer c.Close()
+	_ = c.SetReadDeadline(time.Now().Add(httpHandshakeTimeout))
+	br := bufio.NewReader(c)
+	req, err := http.ReadRequest(br)
+	if err != nil {
+		return
+	}
+	defer req.Body.Close()
+	if req.Method == http.MethodConnect {
+		s.handleConnect(c, req, br)
+		return
+	}
+	s.handleHTTP(c, req, br)
+}
+
+func (s *httpProxyServer) handleConnect(c net.Conn, req *http.Request, br *bufio.Reader) {
+	host, port, err := splitTarget(req.Host, "443")
+	if err != nil {
+		writeProxyStatus(c, http.StatusBadRequest)
+		return
+	}
+	_ = c.SetReadDeadline(time.Time{})
+	target, err := s.dialTarget(host, port)
+	if err != nil {
+		s.logDialError("CONNECT", host, port, err)
+		writeProxyStatus(c, http.StatusBadGateway)
+		return
+	}
+	defer target.Close()
+	if _, err := io.WriteString(c, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
+		return
+	}
+	pipeBoth(&bufferedConn{Conn: c, r: br}, target.raw())
+}
+
+// handleHTTP forwards absolute-form plain HTTP requests (WebView uses these
+// for http:// URLs) through the node. CONNECT is handled separately for
+// https://. The upstream request is forced to Connection: close so a
+// keep-alive origin cannot leave the one-shot proxy handler blocked after the
+// response body has been delivered; WebSocket upgrades keep the tunnel open.
+func (s *httpProxyServer) handleHTTP(c net.Conn, req *http.Request, br *bufio.Reader) {
+	host, port, err := httpTarget(req)
+	if err != nil {
+		writeProxyStatus(c, http.StatusBadRequest)
+		return
+	}
+	_ = c.SetReadDeadline(time.Time{})
+	target, err := s.dialTarget(host, port)
+	if err != nil {
+		s.logDialError(req.Method, host, port, err)
+		writeProxyStatus(c, http.StatusBadGateway)
+		return
+	}
+	defer target.Close()
+
+	upgrade := strings.TrimSpace(req.Header.Get("Upgrade")) != ""
+	out := req.Clone(req.Context())
+	out.RequestURI = ""
+	out.URL.Scheme = ""
+	out.URL.Host = ""
+	out.Header.Del("Proxy-Connection")
+	out.Header.Del("Proxy-Authorization")
+	if out.Host == "" {
+		out.Host = host
+		if port != "80" {
+			out.Host = net.JoinHostPort(host, port)
+		}
+	}
+	if upgrade {
+		out.Close = false
+	} else {
+		out.Close = true
+		out.Header.Del("Connection")
+	}
+	if err := out.Write(target.raw()); err != nil {
+		if s.node != nil {
+			s.node.logf("http proxy: write %s:%s failed: %v", host, port, err)
+		}
+		return
+	}
+	if upgrade {
+		tr := bufio.NewReader(target.raw())
+		resp, rerr := http.ReadResponse(tr, out)
+		if rerr != nil {
+			if s.node != nil {
+				s.node.logf("http proxy: upgrade response %s:%s failed: %v", host, port, rerr)
+			}
+			return
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusSwitchingProtocols {
+			_ = resp.Write(c)
+			return
+		}
+		if err := resp.Write(c); err != nil {
+			return
+		}
+		pipeBoth(&bufferedConn{Conn: c, r: br}, &bufferedConn{Conn: target.raw(), r: tr})
+		return
+	}
+	_, _ = io.Copy(c, target.raw())
+}
+
+// dialTarget resolves MagicDNS peers and split-DNS names through the node
+// before dialing. It never consults the Android system resolver.
+func (s *httpProxyServer) dialTarget(host, port string) (*Conn, error) {
+	portNum, err := strconv.Atoi(port)
+	if err != nil || portNum <= 0 || portNum > 65535 {
+		return nil, fmt.Errorf("invalid port %q", port)
+	}
+	resolved, rerr := s.node.resolveForProxy(host)
+	if rerr != nil {
+		return nil, rerr
+	}
+	return s.node.Dial(resolved, portNum, 15000)
+}
+
+func (s *httpProxyServer) logDialError(method, host, port string, err error) {
+	if s.node != nil {
+		s.node.logf("http proxy: %s dial %s:%s failed: %v", method, host, port, err)
+	}
+}
+
+// httpTarget extracts the origin host/port from an absolute-form HTTP
+// request. https:// must use CONNECT; an absolute https request is rejected
+// rather than sent in cleartext.
+func httpTarget(req *http.Request) (host, port string, err error) {
+	if req.URL == nil {
+		return "", "", errors.New("missing URL")
+	}
+	scheme := strings.ToLower(req.URL.Scheme)
+	if scheme == "" {
+		scheme = "http"
+	}
+	if scheme != "http" {
+		return "", "", fmt.Errorf("unsupported scheme %q", scheme)
+	}
+	target := req.URL.Host
+	if target == "" {
+		target = req.Host
+	}
+	return splitTarget(target, "80")
+}
+
+func splitTarget(target, defaultPort string) (host, port string, err error) {
+	if target == "" {
+		return "", "", errors.New("empty target")
+	}
+	host, port, err = net.SplitHostPort(target)
+	if err != nil {
+		// No port: strip the brackets from an IPv6 literal so Dial does not
+		// see a doubly-bracketed address.
+		host, port = target, defaultPort
+		if len(host) > 2 && host[0] == '[' && host[len(host)-1] == ']' {
+			host = host[1 : len(host)-1]
+		}
+	}
+	if host == "" {
+		return "", "", errors.New("empty host")
+	}
+	if port == "" {
+		port = defaultPort
+	}
+	if n, perr := strconv.Atoi(port); perr != nil || n <= 0 || n > 65535 {
+		return "", "", fmt.Errorf("invalid port %q", port)
+	}
+	return host, port, nil
+}
+
+func writeProxyStatus(c net.Conn, code int) {
+	text := http.StatusText(code)
+	if text == "" {
+		text = "Error"
+	}
+	_, _ = fmt.Fprintf(c, "HTTP/1.1 %d %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", code, text)
+}

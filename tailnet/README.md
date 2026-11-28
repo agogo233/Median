@@ -1,0 +1,51 @@
+# Median Tailnet 集成
+
+本目录只服务于可选 Tailnet 变体，默认精简版不会读取这里的源码或安装库。
+
+## 构建安装库
+
+```bash
+make -C tailnet/tsnet-android test
+make -C tailnet/tsnet-android aar-release
+make -C tailnet/tsnet-android aar-debug
+```
+
+输出：
+
+- `tailnet/tsnet-android/out/tsnetbridge-release.aar`：release，arm64
+- `tailnet/tsnet-android/out/tsnetbridge-debug.aar`：debug，arm64 + amd64
+
+安装库不入库，由 CI 作为 artifact 上传。
+
+## 构建 Tailnet 版 APK
+
+```bash
+./gradlew :app:assembleDebug \
+  -PmedianTailnet=true \
+  -PmedianTailnetAar=tailnet/tsnet-android/out/tsnetbridge-debug.aar
+```
+
+默认构建不传这两个参数。
+
+## 当前桥接能力
+
+- 共享子网：`SetAcceptRoutes(true)` 映射到 `ipn.Prefs.RouteAll`，默认开启；运行中可即时切换。
+- split DNS：`GetDNSConfig()` 返回稳定 JSON（后缀、搜索域、resolver），`QueryDNS()` 返回原始 DNS 响应。
+- 共享子网 CIDR：`ListRoutes()` 返回 primary subnet routes，Android 控制器把它们加入 WebView 反向 bypass。
+- exit node：`ListExitNodes()` 枚举可选节点，`SetExitNode(stableID)` 选择/清除。
+- HTTP 代理：`CONNECT` 用于 https，absolute-form 普通 HTTP 用于 http；解析走 tsnet DNS，不调用系统 DNS。
+- 普通 HTTP 上游强制 `Connection: close`，避免 one-shot 代理被 keep-alive 卡住。
+- 本地代理监听随机 `127/8` 地址 + 随机端口，并限制并发连接数；这是降低被同机应用发现的加固，不是认证。Android 普通应用的 loopback 默认共享，能发现该端口的应用仍可使用代理。
+- Android 控制器：`TailnetController` 负责 tsnet 生命周期、配置持久化、本地 HTTP 代理，以及 `ProxyController` 反向 bypass；设置入口只在 `TAILNET_ENABLED` 构建中出现。
+- 应用内下载与用户脚本请求：对内部域名/CIDR/Tailnet 地址使用同一本地 HTTP 代理；代理未连接或未就绪时拒绝请求，不回退直连。
+- 安全：AuthKey 保存在 app-private SharedPreferences（`allowBackup=false`）；更高要求请使用 keyless 审批并在用后清除。`:private` 隐私窗口读取主进程发布的代理快照并应用同一本地代理；快照不可用时拒绝打开，避免绕过 Tailnet。代理端口不是应用身份边界：随机 loopback 地址只提高扫描成本，不能阻止已发现端口的同机应用。
+
+## 边界
+
+- 默认版：不加载 Tailnet 源码、不依赖 AAR、不改变现有体积限制。
+- Tailnet 版：仅 arm64 release；debug 支持 arm64 + amd64。
+- Tailnet 版只作为手动 CI 产物，不进入 GitHub Release。
+- 源码来源、许可证和排除项见 [`PROVENANCE.md`](PROVENANCE.md)。
+- 实施前门禁见 [`PHASE0_VERIFICATION.md`](PHASE0_VERIFICATION.md)。
+- 页面来源判定：MagicDNS 单标签名和已配置的 split-DNS/子网规则视为内网页面，但不含 `0.0.0.0/0`、`::/0` 默认全流量；`*.ts.net` 可能与公共 Funnel 重叠，因此不作为内网页面，用户脚本/下载不会因此获得内网访问。
+- 公共页面触发的用户脚本 XHR 和普通下载，只要目标落在本地/私有地址或 Tailnet 内网规则内（含 split-DNS 公网解析到内网的情况），一律拒绝；内网页面才可访问内网目标。

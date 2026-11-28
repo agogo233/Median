@@ -1,0 +1,790 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Median Tailnet · Headscale 原型</title>
+<style>
+  :root {
+    --bg: #070b10;
+    --panel: #0f151d;
+    --panel-2: #121b25;
+    --line: #223041;
+    --text: #e8eef5;
+    --muted: #8fa0b5;
+    --teal: #31d0ba;
+    --amber: #f2b84b;
+    --red: #ff6b6b;
+    --blue: #7aa7ff;
+    --violet: #b18cff;
+    --shadow: 0 24px 70px rgba(0, 0, 0, .38);
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { min-height: 100%; }
+  body {
+    margin: 0;
+    color: var(--text);
+    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", "PingFang SC",
+      "Microsoft YaHei", sans-serif;
+    background:
+      radial-gradient(900px 520px at 8% -10%, rgba(49, 208, 186, .12), transparent 62%),
+      radial-gradient(760px 460px at 96% 2%, rgba(177, 140, 255, .10), transparent 58%),
+      var(--bg);
+  }
+  .app { max-width: 1280px; margin: 0 auto; padding: 28px 20px 64px; }
+  .top {
+    display: flex; justify-content: space-between; gap: 20px;
+    align-items: flex-end; margin-bottom: 18px;
+  }
+  .brand { display: flex; align-items: center; gap: 13px; }
+  .mark {
+    width: 42px; height: 42px; border-radius: 13px;
+    display: grid; place-items: center; font-weight: 800; font-size: 18px;
+    background: linear-gradient(145deg, rgba(49,208,186,.22), rgba(122,167,255,.13));
+    border: 1px solid rgba(49,208,186,.35); color: #a8fff2;
+    box-shadow: 0 10px 30px rgba(49,208,186,.10);
+  }
+  .eyebrow {
+    color: var(--teal); font-size: 10px; letter-spacing: .18em;
+    font-weight: 700; margin-bottom: 5px;
+  }
+  h1 { margin: 0; font-size: 27px; letter-spacing: -.025em; }
+  h1 span { color: var(--teal); }
+  .sub { margin: 5px 0 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
+  .header-status {
+    display: flex; align-items: center; gap: 8px;
+    padding: 8px 11px; border: 1px solid var(--line); border-radius: 999px;
+    background: rgba(10, 17, 24, .7); color: var(--muted); font-size: 12px;
+    white-space: nowrap;
+  }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+  .dot.ok { color: var(--teal); box-shadow: 0 0 0 4px rgba(49,208,186,.10); }
+  .dot.warn { color: var(--amber); box-shadow: 0 0 0 4px rgba(242,184,75,.10); }
+  .dot.bad { color: var(--red); box-shadow: 0 0 0 4px rgba(255,107,107,.10); }
+  .layout {
+    display: grid; grid-template-columns: minmax(0, 1fr) 350px;
+    gap: 16px; align-items: start;
+  }
+  .main, .side { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+  .card {
+    background: linear-gradient(160deg, rgba(255,255,255,.028), transparent 44%), var(--panel);
+    border: 1px solid var(--line); border-radius: 17px; padding: 18px;
+    box-shadow: var(--shadow);
+  }
+  .cardhead {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; margin-bottom: 14px;
+  }
+  .cardhead h2 { margin: 0; font-size: 15px; letter-spacing: .01em; }
+  .cardhead p { margin: 4px 0 0; color: var(--muted); font-size: 11px; }
+  .muted { color: var(--muted); }
+  .hint { color: var(--muted); font-size: 12px; line-height: 1.65; margin-top: 10px; }
+  .hint code, code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11px; color: #9fb4c8; background: #0a1118;
+    border: 1px solid var(--line); border-radius: 6px; padding: 1px 5px;
+  }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .field { display: flex; flex-direction: column; gap: 6px; color: var(--muted); font-size: 12px; }
+  input, select, button {
+    font: inherit; color: var(--text); border-radius: 10px;
+    border: 1px solid var(--line); background: #0a1118; padding: 10px 12px;
+    outline: none; min-height: 40px;
+  }
+  input:focus, select:focus {
+    border-color: rgba(49, 208, 186, .55);
+    box-shadow: 0 0 0 3px rgba(49, 208, 186, .08);
+  }
+  button { cursor: pointer; border: 1px solid var(--line); background: #111b26; }
+  button:hover:not(:disabled) { border-color: #3b5066; background: #152231; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button.primary {
+    background: rgba(49,208,186,.13); border-color: rgba(49,208,186,.42);
+    color: #9ff5e9; font-weight: 650;
+  }
+  button.primary:hover:not(:disabled) { background: rgba(49,208,186,.20); }
+  button.danger { color: #ffb3b3; border-color: rgba(255,107,107,.28); }
+  button.mini { min-height: 28px; padding: 4px 9px; font-size: 11px; border-radius: 8px; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+  .badge, .pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    border: 1px solid var(--line); border-radius: 999px;
+    background: #0a1118; color: var(--muted);
+    padding: 5px 9px; font-size: 10px; white-space: nowrap;
+  }
+  .badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  .badge.ok, .pill.ok { color: var(--teal); border-color: rgba(49,208,186,.35); background: rgba(49,208,186,.08); }
+  .badge.warn, .pill.warn { color: var(--amber); border-color: rgba(242,184,75,.35); background: rgba(242,184,75,.08); }
+  .badge.bad, .pill.bad { color: var(--red); border-color: rgba(255,107,107,.35); background: rgba(255,107,107,.08); }
+  .pill.blue { color: var(--blue); border-color: rgba(122,167,255,.35); background: rgba(122,167,255,.08); }
+  .metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 14px; }
+  .metric {
+    background: rgba(10,17,24,.65); border: 1px solid rgba(34,48,65,.85);
+    border-radius: 12px; padding: 11px;
+  }
+  .metric span { display: block; color: var(--muted); font-size: 10px; }
+  .metric strong { display: block; font-size: 12px; margin-top: 5px; overflow: hidden; text-overflow: ellipsis; }
+  .metric small { display: block; color: var(--muted); font-size: 9px; margin-top: 4px; line-height: 1.4; }
+  .browserchrome {
+    display: flex; align-items: center; gap: 9px;
+    background: #0a1118; border: 1px solid var(--line);
+    border-radius: 13px; padding: 8px; margin-bottom: 12px;
+  }
+  .traffic { display: flex; gap: 4px; padding-left: 3px; flex: none; }
+  .traffic i { width: 7px; height: 7px; border-radius: 50%; background: #2b3a4b; }
+  .browserchrome select { flex: 1; min-height: 34px; padding: 6px 9px; font-size: 11px; }
+  .page {
+    min-height: 245px; border: 1px solid rgba(34,48,65,.8);
+    border-radius: 14px; padding: 18px; position: relative; overflow: hidden;
+    background:
+      radial-gradient(420px 190px at 85% 0%, rgba(49,208,186,.08), transparent 65%),
+      linear-gradient(160deg, rgba(255,255,255,.028), transparent 45%), #0a1017;
+  }
+  .page-head { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+  .page-icon {
+    width: 36px; height: 36px; border-radius: 11px; display: grid; place-items: center;
+    background: rgba(49,208,186,.12); border: 1px solid rgba(49,208,186,.25);
+    color: #a8fff2; font-size: 14px; font-weight: 800;
+  }
+  .page-head b { display: block; font-size: 14px; }
+  .page-head small { display: block; color: var(--muted); font-size: 10px; margin-top: 3px; }
+  .page h3 { margin: 16px 0 6px; font-size: 20px; letter-spacing: -.02em; }
+  .page p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.7; }
+  .page .route {
+    display: inline-flex; align-items: center; gap: 6px; margin-top: 14px;
+    border: 1px solid rgba(49,208,186,.25); border-radius: 999px;
+    background: rgba(49,208,186,.08); color: #9ff5e9; padding: 5px 9px; font-size: 10px;
+  }
+  .page .route.bad { border-color: rgba(255,107,107,.3); background: rgba(255,107,107,.08); color: #ffb3b3; }
+  .page .route.blue { border-color: rgba(122,167,255,.3); background: rgba(122,167,255,.08); color: #b8d1ff; }
+  .page .blocked {
+    margin-top: 14px; padding: 10px 12px; border-radius: 10px;
+    border: 1px solid rgba(255,107,107,.25); background: rgba(255,107,107,.06);
+    color: #ffb3b3; font-size: 11px; line-height: 1.55;
+  }
+  .page .allow {
+    margin-top: 14px; padding: 10px 12px; border-radius: 10px;
+    border: 1px solid rgba(49,208,186,.22); background: rgba(49,208,186,.06);
+    color: #a9f7ec; font-size: 11px; line-height: 1.55;
+  }
+  .switch { position: relative; width: 46px; height: 26px; flex: none; display: inline-block; }
+  .switch input { position: absolute; opacity: 0; width: 0; height: 0; }
+  .switch i { position: absolute; inset: 0; border-radius: 99px; background: #2b3a4b; transition: .2s; }
+  .switch i::after {
+    content: ""; position: absolute; width: 20px; height: 20px; left: 3px; top: 3px;
+    border-radius: 50%; background: #fff; transition: .2s; box-shadow: 0 1px 4px rgba(0,0,0,.28);
+  }
+  .switch input:checked + i { background: var(--teal); }
+  .switch input:checked + i::after { transform: translateX(20px); }
+  .route-list { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+  .route-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 10px 12px; border: 1px solid rgba(34,48,65,.8);
+    border-radius: 10px; background: rgba(10,17,24,.65);
+  }
+  .route-item b { display: block; font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .route-item small { display: block; color: var(--muted); font-size: 10px; margin-top: 3px; }
+  .empty { padding: 12px; border: 1px dashed rgba(34,48,65,.95); border-radius: 10px; color: var(--muted); font-size: 11px; line-height: 1.55; }
+  .warnbox, .badbox, .infobox {
+    margin-top: 12px; padding: 11px 12px; border-radius: 10px;
+    font-size: 11px; line-height: 1.6;
+  }
+  .warnbox { border: 1px solid rgba(242,184,75,.28); background: rgba(242,184,75,.07); color: #ffe0a3; }
+  .badbox { border: 1px solid rgba(255,107,107,.28); background: rgba(255,107,107,.07); color: #ffb3b3; }
+  .infobox { border: 1px solid rgba(122,167,255,.24); background: rgba(122,167,255,.06); color: #c4d8ff; }
+  .rows { display: flex; flex-direction: column; gap: 0; }
+  .rowline {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 11px 0; border-bottom: 1px solid rgba(34,48,65,.75);
+    font-size: 12px;
+  }
+  .rowline:last-child { border-bottom: 0; }
+  .rowline span:first-child { color: var(--text); }
+  .rowline small { display: block; color: var(--muted); font-size: 10px; margin-top: 3px; }
+  .ok { color: var(--teal); }
+  .bad { color: var(--red); }
+  .amber { color: var(--amber); }
+  .blue { color: var(--blue); }
+  .switchrow {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    margin-top: 12px; padding: 10px 12px; border: 1px solid rgba(34,48,65,.8);
+    border-radius: 10px; background: rgba(10,17,24,.55);
+  }
+  .switchrow b { display: block; font-size: 12px; }
+  .switchrow small { display: block; color: var(--muted); font-size: 10px; margin-top: 3px; line-height: 1.45; }
+  .flow { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+  .flowrow { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .node {
+    display: inline-flex; align-items: center; gap: 5px;
+    border: 1px solid var(--line); background: #0a1118; border-radius: 8px;
+    padding: 5px 8px; font-size: 10px; color: #c8d6e5;
+  }
+  .node.acc { border-color: rgba(49,208,186,.32); color: #9ff5e9; background: rgba(49,208,186,.07); }
+  .node.warn { border-color: rgba(242,184,75,.32); color: #ffe0a3; background: rgba(242,184,75,.07); }
+  .node.bad { border-color: rgba(255,107,107,.32); color: #ffb3b3; background: rgba(255,107,107,.07); }
+  .arrow { color: #53677d; font-size: 11px; }
+  .note { color: var(--muted); font-size: 10px; line-height: 1.55; margin-top: 10px; }
+  .log {
+    max-height: 235px; overflow-y: auto; display: flex; flex-direction: column; gap: 7px;
+    padding-right: 2px; font-size: 11px;
+  }
+  .logline { display: flex; gap: 8px; line-height: 1.45; }
+  .logline .time { color: #5d7188; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; flex: none; }
+  .logline.ok { color: #a9f7ec; }
+  .logline.warn { color: #ffe0a3; }
+  .logline.bad { color: #ffb3b3; }
+  .frozen { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+  .frozen li { display: flex; gap: 8px; color: var(--muted); font-size: 11px; line-height: 1.5; }
+  .frozen li::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--teal); margin-top: 5px; flex: none; }
+  .footer { color: #52667b; font-size: 10px; text-align: center; margin-top: 24px; line-height: 1.6; }
+  @media (max-width: 1020px) {
+    .layout { grid-template-columns: 1fr; }
+    .side { order: 2; }
+    .metrics { grid-template-columns: 1fr 1fr; }
+  }
+  @media (max-width: 680px) {
+    .app { padding: 18px 12px 50px; }
+    .top { align-items: flex-start; flex-direction: column; }
+    .grid2 { grid-template-columns: 1fr; }
+    h1 { font-size: 23px; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="top">
+    <div class="brand">
+      <div class="mark">M</div>
+      <div>
+        <div class="eyebrow">MEDIAN · TAILNET PROTOTYPE</div>
+        <h1>Headscale <span>内部网络</span></h1>
+        <p class="sub">HTTP 代理 · 无 VpnService · 仅 Median 生效 · WebRTC 不支持</p>
+      </div>
+    </div>
+    <div class="header-status">
+      <i id="headerDot" class="dot"></i>
+      <span id="headerStatus">未连接</span>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="main">
+      <section class="card">
+        <div class="cardhead">
+          <div>
+            <h2>连接 Headscale</h2>
+            <p>默认无 key 审批；PreAuthKey 用于无人值守</p>
+          </div>
+          <span id="connBadge" class="badge">未连接</span>
+        </div>
+        <div class="grid2">
+          <label class="field">
+            <span>Control URL</span>
+            <input id="controlUrl" value="https://headscale.example.com">
+          </label>
+          <label class="field">
+            <span>登录方式</span>
+            <select id="authMode">
+              <option value="approval">无 key 审批（推荐）</option>
+              <option value="preauth">PreAuthKey（无人值守）</option>
+              <option value="oidc">OIDC 网页登录</option>
+            </select>
+          </label>
+        </div>
+        <label id="preauthRow" class="field" hidden style="margin-top:12px">
+          <span>PreAuthKey</span>
+          <input id="preauthKey" type="password" placeholder="仅本次使用，默认不落盘">
+        </label>
+        <div class="actions">
+          <button id="connectBtn" class="primary">连接</button>
+          <button id="approveBtn" hidden>模拟管理员批准</button>
+          <button id="disconnectBtn" disabled>断开</button>
+        </div>
+        <div id="loginHint" class="hint"></div>
+        <div class="metrics">
+          <div class="metric"><span>身份</span><strong id="metricIdentity">—</strong><small>节点身份持久化</small></div>
+          <div class="metric"><span>Tailnet IP</span><strong id="metricIp">—</strong><small>Headscale 分配</small></div>
+          <div class="metric"><span>MagicDNS</span><strong id="metricDns">—</strong><small>自定义后缀</small></div>
+          <div class="metric"><span>第二次打开</span><strong>免登录</strong><small>身份丢失时除外</small></div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="cardhead">
+          <div>
+            <h2>浏览器预览</h2>
+            <p>公网页面默认永远不能访问内部地址</p>
+          </div>
+          <span id="routePill" class="pill">未连接</span>
+        </div>
+        <div class="browserchrome">
+          <div class="traffic"><i></i><i></i><i></i></div>
+          <select id="previewTarget">
+            <option value="internal">http://nas.home.arpa:8080/</option>
+            <option value="public">https://example.com/</option>
+            <option value="lan">http://192.168.1.10/ · 公网页面探测</option>
+          </select>
+        </div>
+        <div id="browserPage" class="page"></div>
+      </section>
+
+      <div class="grid2">
+        <section class="card">
+          <div class="cardhead">
+            <div>
+              <h2>共享子网</h2>
+              <p>其他设备授权并由 Headscale 批准</p>
+            </div>
+            <label class="switch" title="接受共享路由">
+              <input id="subnetToggle" type="checkbox">
+              <i></i>
+            </label>
+          </div>
+          <div class="hint">连接后默认设置 <code>RouteAll=true</code>，仅接受已批准的共享路由。</div>
+          <div id="subnetList" class="route-list"></div>
+          <div class="warnbox">共享子网默认开启。首选反向绕行 + CIDR，只把共享 CIDR / 内部域名送进本地代理，公网直连；WebView 不支持 CIDR 时再回退全量本地代理。</div>
+        </section>
+
+        <section class="card">
+          <div class="cardhead">
+            <div>
+              <h2>Exit node</h2>
+              <p>公网流量经 Tailnet 出站</p>
+            </div>
+            <span id="exitPill" class="pill">未启用</span>
+          </div>
+          <label class="field">
+            <span>选择节点</span>
+            <select id="exitNode">
+              <option value="">不使用 exit node</option>
+              <option value="hk-exit">hk-exit · 已批准</option>
+              <option value="sg-exit">sg-exit · 已批准</option>
+            </select>
+          </label>
+          <div id="exitWarning" class="warnbox" hidden>所有公网流量经 Tailnet；本地局域网可能不可达；代理或节点故障时 fail-closed，不回退直连。</div>
+          <div id="lanRow" class="switchrow" hidden>
+            <div>
+              <b>保留局域网直连</b>
+              <small>绕过 exit node，仅用于本地设备；默认关闭</small>
+            </div>
+            <label class="switch">
+              <input id="lanToggle" type="checkbox">
+              <i></i>
+            </label>
+          </div>
+          <div class="hint">DNS 必须走 exit DoH；WebRTC 不受支持，exit 模式下可能泄漏。</div>
+        </section>
+      </div>
+
+      <section class="card">
+        <div class="cardhead">
+          <div>
+            <h2>split DNS</h2>
+            <p>连接后从 Headscale DNSConfig 自动读取</p>
+          </div>
+          <span id="dnsPill" class="pill">未连接</span>
+        </div>
+        <div id="dnsRows" class="rows"></div>
+        <div class="hint">内部后缀自动加入代理白名单；解析走 tsnet，失败 fail-closed，不回退系统 DNS。</div>
+      </section>
+
+      <section class="card">
+        <div class="cardhead">
+          <div>
+            <h2>下载与媒体</h2>
+            <p>首批只承诺 HTTP 边界内的能力</p>
+          </div>
+          <span class="pill">HTTP PROXY</span>
+        </div>
+        <div class="rows">
+          <div class="rowline"><div><b>HTTP/HTTPS 页面</b><small>普通页面与登录跳转</small></div><span class="ok">支持</span></div>
+          <div class="rowline"><div><b>HLS / DASH / 大文件流</b><small>本地代理流式转发，支持 Range</small></div><span class="ok">支持</span></div>
+          <div class="rowline"><div><b>内部下载与网站图标</b><small>内部页面允许；公网触发内部下载拦截</small></div><span class="ok">支持</span></div>
+          <div class="rowline"><div><b>WebRTC / 视频会议</b><small>UDP/ICE 不经过 HTTP 代理</small></div><span class="bad">不支持</span></div>
+          <div class="rowline"><div><b>摄像头 / 麦克风</b><small>Tailnet 模式拒绝媒体权限</small></div><span class="bad">拒绝</span></div>
+          <div class="rowline"><div><b>系统代理 / PAC</b><small>WebView 代理覆盖后失效；回退全量时代理开销更大</small></div><span class="amber">已知损失</span></div>
+        </div>
+      </section>
+    </section>
+
+    <aside class="side">
+      <section class="card">
+        <div class="cardhead">
+          <div>
+            <h2>代理路径</h2>
+            <p>当前模式决定流量走向</p>
+          </div>
+          <span id="pathMode" class="pill">未连接</span>
+        </div>
+        <div id="pathBox" class="flow"></div>
+        <div class="note">共享子网：反向绕行 + CIDR，只有内部目标进代理；不支持时回退全量。Exit node：公网经 tsnet/exit。WebRTC 不在覆盖范围。</div>
+      </section>
+
+      <section class="card">
+        <div class="cardhead">
+          <div><h2>事件</h2><p>模拟状态变化</p></div>
+          <button id="clearLog" class="mini">清空</button>
+        </div>
+        <div id="log" class="log"></div>
+      </section>
+
+      <section class="card">
+        <div class="cardhead">
+          <div><h2>已冻结</h2><p>本轮方案边界</p></div>
+        </div>
+        <ul class="frozen">
+          <li>目标控制端：Headscale</li>
+          <li>HTTP 代理，无 VpnService/TUN</li>
+          <li>共享子网 RouteAll，默认开启</li>
+          <li>反向绕行 + CIDR，回退全量</li>
+          <li>split DNS 自动识别；失败 fail-closed</li>
+          <li>Exit node 全量公网，fail-closed</li>
+          <li>普通 HTTP 视频；WebRTC 不支持</li>
+          <li>默认无 key 审批，PreAuthKey 可选</li>
+          <li>第二次打开免登录；key 不落盘</li>
+        </ul>
+      </section>
+    </aside>
+  </main>
+
+  <div class="footer">原型模拟 · 不发起真实网络请求 · 仅用于演示交互和状态 · Median / Headscale</div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+
+const state = {
+  connected: false,
+  waiting: false,
+  identity: false,
+  authMode: 'approval',
+  subnet: true,
+  exitNode: '',
+  lanBypass: false,
+  preview: 'internal',
+  connectToken: 0
+};
+
+const routes = [
+  { cidr: '192.168.50.0/24', note: '家庭 NAS', approved: true },
+  { cidr: '10.20.0.0/16', note: '办公室共享网段', approved: true },
+  { cidr: '172.20.0.0/16', note: '共享实验网', approved: false }
+];
+
+function log(message, tone = '') {
+  const line = document.createElement('div');
+  line.className = 'logline ' + tone;
+  const time = document.createElement('span');
+  time.className = 'time';
+  time.textContent = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+  const text = document.createElement('span');
+  text.textContent = message;
+  line.append(time, text);
+  $('log').prepend(line);
+}
+
+function setBadge(el, text, tone) {
+  el.textContent = text;
+  el.className = el.className.split(' ')[0] + ' ' + tone;
+}
+
+function setPill(el, text, tone) {
+  el.textContent = text;
+  el.className = 'pill ' + tone;
+}
+
+function renderRoutes() {
+  const box = $('subnetList');
+  if (!state.connected) {
+    box.innerHTML = '<div class="empty">连接 Headscale 后自动启用共享子网；默认设置 RouteAll=true。</div>';
+    return;
+  }
+  if (!state.subnet) {
+    box.innerHTML = '<div class="empty">共享子网已关闭；RouteAll=false，共享 CIDR 不可访问。</div>';
+    return;
+  }
+  box.innerHTML = routes.map(route => `
+    <div class="route-item">
+      <div>
+        <b>${route.cidr}</b>
+        <small>${route.note}</small>
+      </div>
+      <span class="pill ${route.approved ? 'ok' : 'warn'}">${route.approved ? '已批准' : '待批准'}</span>
+    </div>
+  `).join('');
+}
+
+function renderBrowser() {
+  const connected = state.connected;
+  const exit = state.exitNode;
+  const page = $('browserPage');
+  const pill = $('routePill');
+
+  if (state.preview === 'internal') {
+    setPill(pill, connected ? (state.subnet ? '共享子网 · tsnet' : '内部 · tsnet') : '节点未连接', connected ? 'ok' : 'bad');
+    if (!connected) {
+      page.innerHTML = `
+        <div class="page-head">
+          <div class="page-icon">NAS</div>
+          <div><b>nas.home.arpa</b><small>内部域名 · 需要 Tailnet</small></div>
+        </div>
+        <h3>无法访问内部页面</h3>
+        <p>节点尚未连接。先在左侧完成 Headscale 登录或审批。</p>
+        <div class="route bad">Proxy 502 · 节点未运行</div>
+      `;
+      return;
+    }
+    page.innerHTML = `
+      <div class="page-head">
+        <div class="page-icon">NAS</div>
+        <div><b>nas.home.arpa:8080</b><small>内部页面 · ${state.subnet ? '共享子网 / MagicDNS' : '反向绕行'}</small></div>
+      </div>
+      <h3>家庭 NAS 控制台</h3>
+      <p>页面请求由本地代理分类后进入 tsnet。公网子资源仍可直接加载。</p>
+      <div class="route">ROUTE · tsnet ${state.subnet ? '· 共享子网 / MagicDNS' : '· MagicDNS'}</div>
+      <div class="allow">内部页面 → 内部地址：允许；内部页面 → 公网：允许。</div>
+    `;
+    return;
+  }
+
+  if (state.preview === 'public') {
+    setPill(pill, exit ? '公网 · exit node' : '公网 · 直连', exit ? 'warn' : 'blue');
+    page.innerHTML = `
+      <div class="page-head">
+        <div class="page-icon">WWW</div>
+        <div><b>example.com</b><small>公网页面 · ${exit ? '经 Tailnet exit node' : '本地代理内直连'}</small></div>
+      </div>
+      <h3>公网页面示例</h3>
+      <p>普通浏览不受影响。这个页面尝试请求内部地址时会被拦截。</p>
+      <div class="route ${exit ? '' : 'blue'}">${exit ? 'TAILNET EXIT · fail-closed' : 'DIRECT · 不经过 Tailnet'}</div>
+      <div class="blocked">BLOCKED · 公网页面请求 http://nas.home.arpa:8080/ 已被策略拦截。</div>
+    `;
+    return;
+  }
+
+  setPill(pill, '公网 → RFC1918 · 拦截', 'bad');
+  page.innerHTML = `
+    <div class="page-head">
+      <div class="page-icon">!</div>
+      <div><b>public.example</b><small>公网页面 · 尝试探测局域网</small></div>
+    </div>
+    <h3>局域网探测已拦截</h3>
+    <p>公网页面访问 192.168.1.10、localhost、链路本地地址等 RFC1918 目标时，浏览器侧直接阻断。</p>
+    <div class="blocked">BLOCKED · 公网页面 → 192.168.1.10 · RFC1918 / 私有地址</div>
+  `;
+}
+
+function renderDns() {
+  const connected = state.connected;
+  setPill($('dnsPill'), connected ? '已同步' : '未连接', connected ? 'ok' : 'bad');
+  const box = $('dnsRows');
+  if (!connected) {
+    box.innerHTML = '<div class="empty">连接后读取 DNSConfig：search domains、split-DNS 后缀与 resolver。</div>';
+    return;
+  }
+  box.innerHTML = [
+    ['nas.home.arpa', 'split DNS · 192.168.50.53'],
+    ['corp.internal', 'split DNS · 10.20.0.53'],
+    ['median.headscale.local', 'MagicDNS · 100.64.0.23'],
+  ].map(([name, note]) => `
+    <div class="rowline">
+      <div><b>${name}</b><small>${note}</small></div>
+      <span class="ok">tsnet</span>
+    </div>
+  `).join('');
+}
+
+function renderPath() {
+  const mode = $('pathMode');
+  const box = $('pathBox');
+
+  if (!state.connected) {
+    setPill(mode, '未连接', 'bad');
+    box.innerHTML = `
+      <div class="flowrow"><span class="node bad">WebView</span><span class="arrow">→</span><span class="node">等待连接</span></div>
+      <p class="note">连接 Headscale 后才会启动本地代理。</p>
+    `;
+    return;
+  }
+
+  if (state.exitNode) {
+    setPill(mode, 'EXIT NODE', 'warn');
+    box.innerHTML = `
+      <div class="flowrow"><span class="node">WebView</span><span class="arrow">→</span><span class="node">127/8 随机地址</span><span class="arrow">→</span><span class="node acc">tsnet</span><span class="arrow">→</span><span class="node warn">${state.exitNode}</span></div>
+      <div class="flowrow"><span class="node">公网</span><span class="arrow">→</span><span class="node warn">exit node</span><span class="arrow">→</span><span class="node">Internet</span></div>
+      <div class="flowrow"><span class="node">共享 CIDR</span><span class="arrow">→</span><span class="node acc">tsnet</span><span class="arrow">→</span><span class="node">peer</span></div>
+      ${state.lanBypass ? '<div class="flowrow"><span class="node">局域网</span><span class="arrow">→</span><span class="node">直连</span><span class="arrow">→</span><span class="node warn">LAN</span></div>' : ''}
+      <p class="note">Exit node 模式公网流量全部经 Tailnet；失败 fail-closed，不回退直连。${state.lanBypass ? ' 局域网直连已开启，绕过 exit。' : ''}</p>
+    `;
+    return;
+  }
+
+  if (state.subnet) {
+    setPill(mode, '反向绕行 + CIDR', 'ok');
+    box.innerHTML = `
+      <div class="flowrow"><span class="node">共享 CIDR / 内部域名</span><span class="arrow">→</span><span class="node">127/8 随机地址</span><span class="arrow">→</span><span class="node acc">tsnet</span></div>
+      <div class="flowrow"><span class="node">公网</span><span class="arrow">→</span><span class="node">直连</span><span class="arrow">→</span><span class="node">Internet</span></div>
+      <p class="note">只有内部目标进入本地代理；WebView 不支持 CIDR 绕行时回退全量本地代理。</p>
+    `;
+    return;
+  }
+
+  setPill(mode, '反向绕行', 'blue');
+  box.innerHTML = `
+    <div class="flowrow"><span class="node">内部域名 / 单 IP</span><span class="arrow">→</span><span class="node">本地代理</span><span class="arrow">→</span><span class="node acc">tsnet</span></div>
+    <div class="flowrow"><span class="node">公网</span><span class="arrow">→</span><span class="node">直连</span><span class="arrow">→</span><span class="node">Internet</span></div>
+    <p class="note">普通模式公网不经过代理；只有内部目标进入 tsnet。</p>
+  `;
+}
+
+function render() {
+  const busy = state.connected || state.waiting;
+
+  setBadge($('connBadge'), state.connected ? '在线' : state.waiting ? '等待审批' : '未连接',
+    state.connected ? 'ok' : state.waiting ? 'warn' : 'bad');
+  $('headerDot').className = 'dot ' + (state.connected ? 'ok' : state.waiting ? 'warn' : 'bad');
+  $('headerStatus').textContent = state.connected ? '在线 · Headscale' : state.waiting ? '等待管理员批准' : '未连接';
+
+  $('controlUrl').disabled = busy;
+  $('authMode').disabled = busy;
+  $('preauthRow').hidden = state.authMode !== 'preauth';
+  $('preauthKey').disabled = busy;
+  $('connectBtn').disabled = busy;
+  $('connectBtn').textContent = state.waiting ? '等待中…' : state.connected ? '已连接' : '连接';
+  $('approveBtn').hidden = !(state.waiting && state.authMode === 'approval');
+  $('disconnectBtn').disabled = !busy;
+
+  const hint = state.waiting && state.authMode === 'approval'
+    ? '已发起注册。把登录链接交给 Headscale 管理员，批准后节点会自动上线。'
+    : state.waiting
+      ? '正在建立节点连接…'
+      : state.connected
+        ? '节点身份已保存；第二次打开免登录。PreAuthKey 不落盘。'
+        : state.authMode === 'approval'
+          ? '无 key 审批：Headscale 未启用 OIDC 时，管理员需要在 Headscale 侧批准注册。'
+          : state.authMode === 'preauth'
+            ? 'PreAuthKey：适合无人值守；只本次使用，默认不保存。'
+            : 'OIDC：打开 Headscale 登录页，完成后自动上线。';
+  $('loginHint').textContent = hint;
+
+  $('metricIdentity').textContent = state.connected ? 'median-browser' : '—';
+  $('metricIp').textContent = state.connected ? '100.64.0.23' : '—';
+  $('metricDns').textContent = state.connected ? 'median.headscale.local' : '—';
+
+  $('subnetToggle').disabled = !state.connected;
+  $('subnetToggle').checked = state.subnet;
+  renderRoutes();
+  renderDns();
+
+  $('exitNode').disabled = !state.connected;
+  $('exitNode').value = state.exitNode;
+  $('exitPill').textContent = state.exitNode ? '已选择' : '未启用';
+  $('exitPill').className = 'pill ' + (state.exitNode ? 'warn' : '');
+  $('exitWarning').hidden = !state.exitNode;
+  $('lanRow').hidden = !state.exitNode;
+  $('lanToggle').checked = state.lanBypass;
+
+  renderBrowser();
+  renderPath();
+}
+
+function finishConnect(message, token) {
+  if (token !== undefined && token !== state.connectToken) return;
+  state.waiting = false;
+  state.connected = true;
+  state.identity = true;
+  log(message + '；节点已上线', 'ok');
+  render();
+}
+
+$('connectBtn').addEventListener('click', () => {
+  const mode = state.authMode;
+  if (mode === 'preauth' && !$('preauthKey').value.trim()) {
+    log('请输入 PreAuthKey，或切换到无 key 审批', 'warn');
+    return;
+  }
+
+  state.waiting = true;
+  state.connected = false;
+  state.identity = false;
+  state.subnet = true;
+  state.exitNode = '';
+  state.lanBypass = false;
+  const token = ++state.connectToken;
+
+  if (mode === 'approval') log('发起注册，等待 Headscale 管理员批准', 'warn');
+  else if (mode === 'preauth') log('使用 PreAuthKey 注册节点…', '');
+  else log('打开 OIDC 登录流程…', '');
+  render();
+
+  if (mode === 'preauth') setTimeout(() => finishConnect('PreAuthKey 已接受', token), 900);
+  if (mode === 'oidc') setTimeout(() => finishConnect('OIDC 登录完成', token), 1300);
+});
+
+$('approveBtn').addEventListener('click', () => {
+  if (state.waiting && state.authMode === 'approval') finishConnect('管理员已批准注册', state.connectToken);
+});
+
+$('disconnectBtn').addEventListener('click', () => {
+  state.connected = false;
+  state.waiting = false;
+  state.subnet = false;
+  state.exitNode = '';
+  state.lanBypass = false;
+  state.connectToken++;
+  log('已断开：代理已清理，节点身份保留', 'warn');
+  render();
+});
+
+$('authMode').addEventListener('change', () => {
+  state.authMode = $('authMode').value;
+  log('登录方式切换：' + $('authMode').selectedOptions[0].textContent, '');
+  render();
+});
+
+$('subnetToggle').addEventListener('change', () => {
+  if (!state.connected) {
+    $('subnetToggle').checked = false;
+    return;
+  }
+  state.subnet = $('subnetToggle').checked;
+  log(state.subnet ? '共享子网开启：RouteAll=true；优先反向绕行 + CIDR' : '共享子网关闭：RouteAll=false；退回普通绕行', state.subnet ? 'warn' : '');
+  render();
+});
+
+$('exitNode').addEventListener('change', () => {
+  if (!state.connected) {
+    $('exitNode').value = '';
+    return;
+  }
+  state.exitNode = $('exitNode').value;
+  state.lanBypass = false;
+  log(state.exitNode ? 'Exit node 已选择：' + state.exitNode + '；公网 fail-closed' : 'Exit node 已关闭', state.exitNode ? 'warn' : '');
+  render();
+});
+
+$('lanToggle').addEventListener('change', () => {
+  state.lanBypass = $('lanToggle').checked;
+  log(state.lanBypass ? '已保留局域网直连：本地设备绕过 exit node' : '局域网直连关闭：全部公网走 exit node', state.lanBypass ? 'warn' : '');
+  render();
+});
+
+$('previewTarget').addEventListener('change', () => {
+  state.preview = $('previewTarget').value;
+  log('浏览器预览切换：' + $('previewTarget').selectedOptions[0].textContent, '');
+  render();
+});
+
+$('clearLog').addEventListener('click', () => {
+  $('log').innerHTML = '';
+  log('日志已清空', '');
+});
+
+log('原型已加载：Headscale / HTTP 代理 / 无 VpnService', '');
+log('共享子网默认开启；RouteAll=true；优先反向绕行 + CIDR', '');
+log('WebRTC 不支持；仅普通 HTTP 视频流', 'warn');
+render();
+</script>
+</body>
+</html>

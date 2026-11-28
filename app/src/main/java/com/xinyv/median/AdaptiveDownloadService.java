@@ -36,6 +36,9 @@ import android.provider.DocumentsContract;
 import android.util.AtomicFile;
 import android.webkit.CookieManager;
 
+import com.xinyv.median.tailnet.TailnetGateway;
+import com.xinyv.median.tailnet.TailnetGatewayFactory;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -49,6 +52,8 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.net.HttpURLConnection;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
 import java.net.URL;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -110,6 +115,7 @@ public final class AdaptiveDownloadService extends Service {
     private final AtomicInteger activeTasks = new AtomicInteger();
     private NotificationManager notificationManager;
     private DownloadStore store;
+    private TailnetGateway tailnet;
 
     static { TASK_EXECUTOR.allowCoreThreadTimeOut(true); }
 
@@ -118,6 +124,8 @@ public final class AdaptiveDownloadService extends Service {
     @Override public void onCreate() {
         super.onCreate();
         store = new DownloadStore(this);
+        tailnet = TailnetGatewayFactory.create(getApplicationContext());
+        if (tailnet != null) tailnet.initialize(getApplicationContext());
         notificationManager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (Build.VERSION.SDK_INT >= 26 && notificationManager != null) {
             NotificationChannel channel = new NotificationChannel(CHANNEL_ID, "专业下载", NotificationManager.IMPORTANCE_LOW);
@@ -1020,15 +1028,22 @@ public final class AdaptiveDownloadService extends Service {
         } catch (Exception ignored) { return false; }
     }
 
+    private boolean isRestrictedTarget(URL target) {
+        String host = NetworkSecurity.normalizedHost(target);
+        if (NetworkSecurity.isLocalOrPrivateHost(host)) return true;
+        TailnetGateway gateway = tailnet;
+        return gateway != null && host.length() > 0 && gateway.isTailnetInternalHost(host);
+    }
+
     private HttpURLConnection open(Task task, String url, String range, int connectTimeout, int readTimeout,
                                    Control control) throws Exception {
         URL initial = NetworkSecurity.parseHttpUrl(url);
         URL original = NetworkSecurity.parseHttpUrl(task.url);
         URL current = initial;
         for (int redirects = 0; redirects <= NetworkSecurity.MAX_REDIRECTS; redirects++) {
-            if (task.publicOnly && NetworkSecurity.isLocalOrPrivateHost(NetworkSecurity.normalizedHost(current)))
+            if (task.publicOnly && isRestrictedTarget(current))
                 throw new IllegalArgumentException("本地或私有网络下载目标已拒绝");
-            HttpURLConnection connection = (HttpURLConnection) current.openConnection();
+            HttpURLConnection connection = openFor(current);
             control.attach(connection);
             control.check();
             try {
@@ -1056,7 +1071,7 @@ public final class AdaptiveDownloadService extends Service {
                 // immediately after that resolution so a hostname that was rebound to a
                 // private address between the preflight and socket setup is rejected.
                 connection.connect();
-                if (task.publicOnly && NetworkSecurity.isLocalOrPrivateHost(NetworkSecurity.normalizedHost(current)))
+                if (task.publicOnly && isRestrictedTarget(current))
                     throw new IllegalArgumentException("本地或私有网络下载目标已拒绝");
                 int status = connection.getResponseCode();
                 storeResponseCookies(current, connection);
@@ -1074,6 +1089,25 @@ public final class AdaptiveDownloadService extends Service {
             }
         }
         throw new IllegalStateException("重定向次数过多");
+    }
+
+    private HttpURLConnection openFor(URL target) throws Exception {
+        TailnetGateway gateway = tailnet;
+        String targetHost = target.getHost();
+        if (gateway != null && gateway.shouldProxyHost(targetHost)) {
+            if (!gateway.isConnected()) {
+                throw new TailnetUnavailableException("Tailnet 未连接，已拒绝内部下载");
+            }
+            String proxyHost = gateway.proxyHost();
+            int port = gateway.proxyPort();
+            if (proxyHost.length() == 0 || port <= 0) {
+                throw new TailnetUnavailableException("Tailnet 代理未就绪，已拒绝内部下载");
+            }
+            Proxy proxy = new Proxy(Proxy.Type.HTTP,
+                    new InetSocketAddress(proxyHost, port));
+            return (HttpURLConnection) target.openConnection(proxy);
+        }
+        return (HttpURLConnection) target.openConnection();
     }
 
     private static void storeResponseCookies(URL url, HttpURLConnection connection) {
@@ -1228,6 +1262,7 @@ public final class AdaptiveDownloadService extends Service {
     }
 
     private static boolean isRetryable(Exception error) {
+        if (error instanceof TailnetUnavailableException) return false;
         return !(error instanceof HttpFailure) ||
                 DownloadRetryPolicy.isRetryableHttp(((HttpFailure) error).status);
     }
@@ -1421,6 +1456,10 @@ public final class AdaptiveDownloadService extends Service {
     }
 
     private static final class Cancelled extends Exception { private static final long serialVersionUID = 1L; }
+    private static final class TailnetUnavailableException extends Exception {
+        TailnetUnavailableException(String message) { super(message); }
+    }
+
     private static final class HttpFailure extends Exception {
         private static final long serialVersionUID = 1L;
         final int status;

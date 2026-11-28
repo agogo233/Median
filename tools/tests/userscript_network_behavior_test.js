@@ -16,6 +16,7 @@ function save(name, content) {
 save('android/os/Handler.java', `package android.os;
 public final class Handler {public final java.util.Queue<Runnable> tasks=new java.util.concurrent.ConcurrentLinkedQueue<>();public boolean post(Runnable r){tasks.add(r);return true;}public void drain(){Runnable r;while((r=tasks.poll())!=null)r.run();}}`);
 save('android/webkit/ValueCallback.java', `package android.webkit;public interface ValueCallback<T>{void onReceiveValue(T value);}`);
+save('android/content/Context.java', `package android.content;public abstract class Context {}`);
 save('android/webkit/WebView.java', `package android.webkit;
 public final class WebView {public final java.util.List<String> scripts=new java.util.ArrayList<>();public void evaluateJavascript(String js,ValueCallback<String> c){scripts.add(js);}}`);
 save('android/webkit/CookieManager.java', `package android.webkit;import java.util.*;
@@ -167,7 +168,9 @@ function run(name, values) {
 }
 const production = name => name === 'UserScriptNetwork' && args.includes('--network-source') ?
   path.resolve(option('--network-source', '')) : path.join(project, 'app/src/main/java/com/xinyv/median', name + '.java');
+const tailnetGateway = path.join(project, 'app/src/main/java/com/xinyv/median/tailnet/TailnetGateway.java');
 run('javac', ['-encoding', 'UTF-8', '--release', '17', '-d', out, ...sources,
-  production('UserScriptNetwork'), production('NetworkSecurity'), production('ErrorText'), production('UiText')]);
+  production('UserScriptNetwork'), production('NetworkSecurity'), production('ErrorText'), production('UiText'),
+  tailnetGateway]);
 const hostsFile = path.join(out, 'isolated-hosts.txt');
 run('java', ['-Djdk.net.hosts.file=' + hostsFile, '-cp', out, 'com.xinyv.median.UserScriptNetworkRegression', hostsFile]);

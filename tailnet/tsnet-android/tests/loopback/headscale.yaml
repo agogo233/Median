@@ -1,0 +1,46 @@
+server_url: http://127.0.0.1:8080
+listen_addr: 127.0.0.1:8080
+metrics_listen_addr: 127.0.0.1:9090
+grpc_listen_addr: 127.0.0.1:50443
+noise:
+  private_key_path: hs-data/noise_private.key
+prefixes:
+  v4: 100.64.0.0/10
+  v6: fd7a:115c:a1e0::/48
+  allocation: sequential
+derp:
+  server:
+    enabled: true
+    private_key_path: hs-data/derp_server.key
+    region_id: 1
+    region_code: local
+    region_name: Local
+    stun_listen_addr: 127.0.0.1:3478
+  urls: []
+  auto_update_enabled: false
+  paths: []
+disable_check_updates: true
+node:
+  ephemeral:
+    inactivity_timeout: 30m
+database:
+  type: sqlite
+  sqlite:
+    path: hs-data/db.sqlite
+acme_url: ""
+tls_cert_path: ""
+tls_key_path: ""
+tls_allow_untrusted: false
+log:
+  level: info
+dns:
+  magic_dns: true
+  base_domain: tailnet.local
+  override_local_dns: false
+  nameservers:
+    global:
+      - 1.1.1.1
+    split: {}
+  search_domains: []
+unix_socket: hs-data/headscale.sock
+unix_socket_permission: "0770"

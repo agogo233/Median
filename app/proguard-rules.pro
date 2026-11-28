@@ -11,3 +11,8 @@
 -dontwarn org.chromium.**
 -allowaccessmodification
 -overloadaggressively
+
+# gomobile/JNI and the optional Tailnet bridge are loaded reflectively.
+-keep class go.** { *; }
+-keep class tsnetbridge.** { *; }
+-keep class com.xinyv.median.tailnet.** { *; }

@@ -39,6 +39,8 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.xinyv.median.tailnet.TailnetProxyState;
+
 import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
@@ -57,15 +59,24 @@ import java.util.concurrent.atomic.AtomicInteger;
  * cookie/database directory and is erased when the task closes.
  */
 public final class PrivateActivity extends Activity {
+    public static final String EXTRA_TAILNET_ACTIVE = "tailnet_active";
     private static final int FILE_CHOOSER_REQUEST = 501;
     private static final String HOME = "https://median-private.invalid/";
     private static final long INITIAL_NAVIGATION_ACK_MS = 450L;
+    private static final long TAILNET_GUARD_MS = 10_000L;
     private static final byte[] EMPTY = new byte[0];
     private static boolean privateDataDirectoryConfigured;
     private final AdBlockEngine adBlock = new AdBlockEngine();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable cookieResetFallback = new Runnable() {
         @Override public void run() { markCookieResetComplete(); }
+    };
+    private final Runnable tailnetGuard = new Runnable() {
+        @Override public void run() {
+            if (activityDestroyed) return;
+            if (!syncTailnetProxy()) return;
+            handler.postDelayed(this, TAILNET_GUARD_MS);
+        }
     };
     private ExecutorService startupExecutor;
     private FilterSubscriptionStore filterStore;
@@ -94,10 +105,14 @@ public final class PrivateActivity extends Activity {
     private WebView fileChooserView;
     private String fileChooserDocumentUrl = "";
     private boolean edgeNavigationEnabled;
+    private boolean tailnetProxyApplied;
+    private boolean tailnetExpected;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         if (android.os.Build.VERSION.SDK_INT < 28) { finish(); return; }
+        tailnetExpected = getIntent() != null &&
+                getIntent().getBooleanExtra(EXTRA_TAILNET_ACTIVE, false);
         if (!ensurePrivateDataDirectory()) {
             Toast.makeText(this, "无法建立隔离的 WebView 数据目录，隐私窗口已关闭", Toast.LENGTH_LONG).show();
             finish();
@@ -185,6 +200,12 @@ public final class PrivateActivity extends Activity {
             created.setVerticalScrollBarEnabled(false);
             webView = created;
             configure(created);
+            if (!applyTailnetProxy()) {
+                created.destroy();
+                webView = null;
+                return;
+            }
+            startTailnetGuard();
             webContainer.removeAllViews();
             webContainer.addView(created, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -198,6 +219,74 @@ public final class PrivateActivity extends Activity {
             Toast.makeText(this, "网页引擎初始化失败，隐私窗口已关闭", Toast.LENGTH_LONG).show();
             finishAndRemoveTask();
         }
+    }
+
+    private boolean applyTailnetProxy() {
+        if (!BuildConfig.TAILNET_ENABLED) {
+            TailnetProxyState.clear(this);
+            return true;
+        }
+        if (TailnetProxyState.isPending(this)) {
+            if (!tailnetExpected && !tailnetProxyApplied) return true;
+            Toast.makeText(this, "Tailnet 正在连接，隐私窗口已关闭", Toast.LENGTH_LONG).show();
+            finishAndRemoveTask();
+            return false;
+        }
+        if (!TailnetProxyState.isActive(this)) {
+            if (!tailnetExpected && !tailnetProxyApplied) return true;
+            Toast.makeText(this, "Tailnet 代理快照不可用，隐私窗口已关闭", Toast.LENGTH_LONG).show();
+            finishAndRemoveTask();
+            return false;
+        }
+        if (!TailnetProxyState.isUsable(this)) {
+            // Expired or corrupt snapshots must not close a window that never
+            // used the proxy; the main process owns cleanup of stale files.
+            if (!tailnetExpected && !tailnetProxyApplied) return true;
+            Toast.makeText(this, "Tailnet 代理快照已失效，隐私窗口已关闭", Toast.LENGTH_LONG).show();
+            finishAndRemoveTask();
+            return false;
+        }
+        if (TailnetProxyState.apply(this)) {
+            tailnetProxyApplied = true;
+            return true;
+        }
+        Toast.makeText(this, "Tailnet 代理不可用，隐私窗口已关闭", Toast.LENGTH_LONG).show();
+        finishAndRemoveTask();
+        return false;
+    }
+
+    /** Re-reads the main-process snapshot; close rather than fall back to direct. */
+    private boolean syncTailnetProxy() {
+        if (!BuildConfig.TAILNET_ENABLED) {
+            if (tailnetProxyApplied) {
+                tailnetProxyApplied = false;
+                TailnetProxyState.clearOverride();
+            }
+            TailnetProxyState.clear(this);
+            return true;
+        }
+        if (TailnetProxyState.isPending(this)) {
+            if (!tailnetExpected && !tailnetProxyApplied) return true;
+            Toast.makeText(this, "Tailnet 正在连接，隐私窗口已关闭", Toast.LENGTH_LONG).show();
+            finishAndRemoveTask();
+            return false;
+        }
+        if (TailnetProxyState.isActive(this)) return applyTailnetProxy();
+        if (tailnetExpected || tailnetProxyApplied) {
+            // Keep the override pointing at the dead local port until onDestroy
+            // has destroyed the WebView; clearing it first would briefly allow
+            // direct requests from the still-live page.
+            Toast.makeText(this, "Tailnet 代理快照已失效，隐私窗口已关闭", Toast.LENGTH_LONG).show();
+            finishAndRemoveTask();
+            return false;
+        }
+        return true;
+    }
+
+    private void startTailnetGuard() {
+        if (!BuildConfig.TAILNET_ENABLED) return;
+        handler.removeCallbacks(tailnetGuard);
+        handler.postDelayed(tailnetGuard, TAILNET_GUARD_MS);
     }
 
     private void beginCookieReset() {
@@ -739,6 +828,7 @@ public final class PrivateActivity extends Activity {
         super.onResume();
         edgeNavigationEnabled = getSharedPreferences("median_browser_v2", MODE_PRIVATE)
                 .getBoolean("edge_navigation", true);
+        if (webView != null && !syncTailnetProxy()) return;
         refreshEdgeGestureExclusion();
         activityResumed = true;
         if (webView != null) try { webView.onResume(); } catch (RuntimeException ignored) {}
@@ -765,6 +855,10 @@ public final class PrivateActivity extends Activity {
             closing.setWebViewClient(null);
             if (closing.getParent() instanceof ViewGroup) ((ViewGroup) closing.getParent()).removeView(closing);
             closing.destroy();
+        }
+        if (tailnetProxyApplied) {
+            tailnetProxyApplied = false;
+            TailnetProxyState.clearOverride();
         }
         CookieManager.getInstance().removeAllCookies(null);
         CookieManager.getInstance().flush();

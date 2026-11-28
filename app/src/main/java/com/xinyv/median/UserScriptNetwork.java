@@ -7,6 +7,8 @@ import android.os.Handler;
 import android.webkit.CookieManager;
 import android.webkit.WebView;
 
+import com.xinyv.median.tailnet.TailnetGateway;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -15,6 +17,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
 import java.net.URL;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
@@ -47,6 +51,7 @@ final class UserScriptNetwork {
 
     private final Handler uiHandler;
     private final Host host;
+    private final TailnetGateway tailnet;
     private final Object lifecycle = new Object();
     private volatile boolean closed;
     private final ConcurrentHashMap<String, HttpURLConnection> scriptConnections =
@@ -63,8 +68,13 @@ final class UserScriptNetwork {
     }
 
     UserScriptNetwork(Handler uiHandler, Host host) {
+        this(uiHandler, host, null);
+    }
+
+    UserScriptNetwork(Handler uiHandler, Host host, TailnetGateway tailnet) {
         this.uiHandler = uiHandler;
         this.host = host;
+        this.tailnet = tailnet;
     }
 
     /** Authentication and grant checks are performed by the bridge before calling this method. */
@@ -260,12 +270,14 @@ final class UserScriptNetwork {
                     for (int redirects = 0; redirects <= NetworkSecurity.MAX_REDIRECTS; redirects++) {
                         requireActive(request);
                         if (!host.canConnect(scriptId, current.toString(), pageUrl)) throw new IllegalArgumentException("@connect denied after redirect");
-                        boolean pageIsLocal = NetworkSecurity.isConfirmedLocalOrPrivateHost(NetworkSecurity.normalizedHost(page));
-                        boolean targetIsLocal = NetworkSecurity.isLocalOrPrivateHost(NetworkSecurity.normalizedHost(current));
+                        boolean pageIsLocal = NetworkSecurity.isConfirmedLocalOrPrivateHost(
+                                NetworkSecurity.normalizedHost(page)) || isTailnetPageLocal(page);
+                        boolean targetIsLocal = NetworkSecurity.isLocalOrPrivateHost(NetworkSecurity.normalizedHost(current))
+                                || isTailnetTargetLocal(current);
                         if (targetIsLocal && !pageIsLocal) throw new IllegalArgumentException("local network target denied");
 
                         requireActive(request);
-                        connection = (HttpURLConnection) current.openConnection();
+                        connection = openFor(current);
                         registerConnection(request, key, connection);
                         connection.setInstanceFollowRedirects(false);
                         connection.setConnectTimeout(timeout);
@@ -302,7 +314,7 @@ final class UserScriptNetwork {
                         connection.connect();
                         requireActive(request);
                         boolean connectedTargetIsLocal = NetworkSecurity.isLocalOrPrivateHost(
-                                NetworkSecurity.normalizedHost(current));
+                                NetworkSecurity.normalizedHost(current)) || isTailnetTargetLocal(current);
                         if (connectedTargetIsLocal && !pageIsLocal)
                             throw new IllegalArgumentException("local network target denied after connect");
                         if (writesBody) {
@@ -399,6 +411,38 @@ final class UserScriptNetwork {
             dispatchScriptEvent(source, token, scriptId, callbackId, requestDocumentGeneration, "error",
                     errorPayload(new RejectedExecutionException("脚本网络服务繁忙")));
         }
+    }
+
+    private boolean isTailnetPageLocal(URL page) {
+        TailnetGateway gateway = tailnet;
+        if (gateway == null || !gateway.isConnected()) return false;
+        String host = NetworkSecurity.normalizedHost(page);
+        return host.length() > 0 && gateway.isTailnetInternalHost(host);
+    }
+
+    private boolean isTailnetTargetLocal(URL target) {
+        TailnetGateway gateway = tailnet;
+        if (gateway == null) return false;
+        String host = NetworkSecurity.normalizedHost(target);
+        return host.length() > 0 && gateway.isTailnetInternalHost(host);
+    }
+
+    private HttpURLConnection openFor(URL target) throws IOException {
+        TailnetGateway gateway = tailnet;
+        if (gateway != null && gateway.shouldProxyHost(target.getHost())) {
+            if (!gateway.isConnected()) {
+                throw new IOException("Tailnet 未连接，已拒绝内部脚本请求");
+            }
+            String host = gateway.proxyHost();
+            int port = gateway.proxyPort();
+            if (host.length() == 0 || port <= 0) {
+                throw new IOException("Tailnet 代理未就绪，已拒绝内部脚本请求");
+            }
+            Proxy proxy = new Proxy(Proxy.Type.HTTP,
+                    new InetSocketAddress(host, port));
+            return (HttpURLConnection) target.openConnection(proxy);
+        }
+        return (HttpURLConnection) target.openConnection();
     }
 
     private JSONObject errorPayload(Exception error) {

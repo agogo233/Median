@@ -1,0 +1,50 @@
+package com.xinyv.median.tailnet;
+
+import android.content.Context;
+import android.webkit.WebView;
+
+public interface TailnetGateway {
+    void initialize(Context context);
+
+    void attachWebView(WebView webView);
+
+    void setConnection(String hostname, String authKey, String controlUrl);
+
+    boolean isAvailable();
+
+    boolean isConnected();
+
+    boolean isStarting();
+
+    String statusText();
+
+    String loginUrl();
+
+    void start();
+
+    void stop();
+
+    void setAcceptSharedRoutes(boolean accept);
+
+    void setExitNode(String stableId);
+
+    String exitNodesJson();
+
+    /** Local tsnet HTTP proxy port, or 0 when the proxy is not ready. */
+    int proxyPort();
+
+    /** Local tsnet HTTP proxy loopback address, or empty when not ready. */
+    String proxyHost();
+
+    /** True when an app-originated request for this host must use the tsnet proxy. */
+    boolean shouldProxyHost(String host);
+
+    /**
+     * True only for hosts that match Tailnet internal rules (MagicDNS/CIDR/routes),
+     * excluding the ambiguous public *.ts.net Funnel namespace, full-tunnel
+     * default routes and exit-node all-traffic mode. The result is independent of
+     * connection state; callers must treat true as restricted, not as proof that
+     * the proxy is available.
+     */
+    boolean isTailnetInternalHost(String host);
+}

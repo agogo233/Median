@@ -10,3 +10,7 @@ gradle.local.properties
 *.apk
 *.aab
 *.idsig
+*.aar
+*.so
+tailnet/tsnet-android/out/
+tailnet/tsnet-android/android/**/build/

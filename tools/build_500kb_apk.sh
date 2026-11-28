@@ -107,6 +107,7 @@ cat > "$OUT/generated/com/xinyv/median/BuildConfig.java" <<JAVA
 package com.xinyv.median;
 public final class BuildConfig {
   public static final boolean DEBUG = false;
+  public static final boolean TAILNET_ENABLED = false;
   public static final String APPLICATION_ID = "$APPLICATION_ID";
   public static final int VERSION_CODE = $VERSION_CODE;
   public static final String VERSION_NAME = "$VERSION_NAME";

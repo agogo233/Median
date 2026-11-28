@@ -11,6 +11,16 @@ Median Browser 的网页渲染由 Android 系统提供的 Android System WebView
 
 这些兼容接口只覆盖项目所需的边界，不代表应用打包了完整 AndroidX WebKit 库或 Chromium 内核。其余网页渲染组件由 Android System WebView 提供。
 
+## Tailnet 变体
+
+Median 的可选 Tailnet 变体包含从 `tsnet-android` 迁入的 Go 桥接源码，以及由 Go 依赖构建出的安装库。该部分不作为默认精简版的运行时依赖。
+
+- Tailscale/tsnet、wireguard-go、gVisor 等 Go 依赖：按各自原始许可证分发。Tailscale 主许可证文本见 [`tailnet/tsnet-android/LICENSE.tailscale`](tailnet/tsnet-android/LICENSE.tailscale)。
+- `golang.org/x/mobile` 生成的 gomobile/gobind 绑定：BSD 3-Clause。
+- 源码来源与迁移记录见 [`tailnet/PROVENANCE.md`](tailnet/PROVENANCE.md)。
+
+最终 Tailnet 安装包发布前，应重新核对实际链接的 Go 模块和 native 组件许可证。
+
 ## 测试与构建工具
 
 以下组件用于测试或构建，不随正式应用作为运行时依赖提供：

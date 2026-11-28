@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- 环回/内网联调需要允许明文 HTTP（Headscale 控制面与内网服务多为 http）。
+         生产接 TLS 内网服务时可收紧。 -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

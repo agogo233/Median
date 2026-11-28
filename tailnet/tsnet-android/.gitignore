@@ -1,0 +1,15 @@
+tests/loopback/hs-data/
+tests/loopback/hs.log
+tests/loopback/peer.log
+tests/loopback/full.log
+tests/loopback/loopback
+tests/loopback/peer/peer
+tests/loopback/rawdial/rawdial
+tests/loopback/rawudp/rawudp
+*.aar
+*.so
+tests/loopback/diag/
+tests/loopback/diag2/
+
+# stray build artifacts
+/go/go

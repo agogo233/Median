@@ -82,6 +82,11 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.xinyv.median.tailnet.TailnetGateway;
+import com.xinyv.median.tailnet.TailnetGatewayFactory;
+import com.xinyv.median.tailnet.TailnetProxyState;
+import com.xinyv.median.tailnet.TailnetSettings;
+
 import androidx.webkit.ScriptHandler;
 import androidx.webkit.WebSettingsCompat;
 import androidx.webkit.WebViewCompat;
@@ -353,6 +358,7 @@ public final class MainActivity extends Activity implements Runnable {
     private String lastCompatibilityOfferHost = "";
     private long lastCompatibilityOfferAt;
     private boolean rendererRecoveryPending;
+    private TailnetGateway tailnet;
     // WebView request callbacks run off the UI thread. Never call WebView methods there.
     private volatile String currentPageUrl = HOME_URL;
     private volatile String currentPageHost = "";
@@ -462,6 +468,8 @@ public final class MainActivity extends Activity implements Runnable {
         nightMode = prefs.getBoolean("night_mode", false);
         setTheme(nightMode ? R.style.AppThemeDark : R.style.AppTheme);
         super.onCreate(state);
+        tailnet = TailnetGatewayFactory.create(getApplicationContext());
+        if (tailnet != null) tailnet.initialize(getApplicationContext());
         // Prepare the provider before any WebView API, in parallel with native UI and disk work.
         beginWebViewStartup();
         Window window = getWindow();
@@ -1298,6 +1306,7 @@ public final class MainActivity extends Activity implements Runnable {
         // a full-viewport texture on top of Chromium's own compositor, including hot tabs.
         styleWebView(view);
         configureWebView(view);
+        if (tailnet != null) tailnet.attachWebView(view);
         pageHosts.put(view, "");
         return view;
     }
@@ -2795,7 +2804,23 @@ public final class MainActivity extends Activity implements Runnable {
     private void enqueueDownload(WebView source, String url, String userAgent,
                                  String contentDisposition, String mimetype, long expectedTotalBytes) {
         enqueueDownloadAdvanced(url, userAgent, contentDisposition, mimetype, "",
-                downloadContextHeaders(source, url), false, expectedTotalBytes);
+                downloadContextHeaders(source, url), !isInternalPage(source), expectedTotalBytes);
+    }
+
+    private boolean isInternalPage(WebView source) {
+        String url = source == null ? currentPageUrl : source.getUrl();
+        if (url == null || url.length() == 0) {
+            if (source != null) return false;
+            url = currentPageUrl;
+        }
+        try {
+            String host = NetworkSecurity.normalizedHost(NetworkSecurity.parseHttpUrl(url));
+            return NetworkSecurity.isObviouslyLocalHost(host)
+                    || (tailnet != null && tailnet.isConnected()
+                    && tailnet.isTailnetInternalHost(host));
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     private boolean enqueueDownloadAdvanced(String url, String userAgent, String contentDisposition,
@@ -3009,15 +3034,17 @@ public final class MainActivity extends Activity implements Runnable {
                 response = userScriptNetwork().handleCookie(currentUrl, args);
             } else if ("download".equals(action)) {
                 String url = args.optString("u", "");
-                boolean allowed = isHttpUrl(url) && scriptStore.canConnect(scriptId, url, currentUrl);
+                String scriptPageUrl = source == null ? currentUrl : source.getUrl();
+                if (scriptPageUrl == null || scriptPageUrl.length() == 0) scriptPageUrl = currentUrl;
+                boolean allowed = isHttpUrl(url) && scriptStore.canConnect(scriptId, url, scriptPageUrl);
                 Map<String, String> headers = jsonStringMap(args.optJSONObject("h"));
-                boolean pageIsLocal = false;
-                try { pageIsLocal = NetworkSecurity.isObviouslyLocalHost(NetworkSecurity.normalizedHost(NetworkSecurity.parseHttpUrl(currentUrl))); }
-                catch (Exception ignored) {}
+                boolean pageIsLocal = isInternalPage(source);
                 response = bridgeOk(allowed && enqueueDownloadAdvanced(url, source.getSettings().getUserAgentString(), null,
                         "application/octet-stream", args.optString("n", ""), headers, !pageIsLocal));
             } else if ("xhr".equals(action)) {
-                response = userScriptNetwork().request(source, token, scriptId, args, currentUrl,
+                String scriptPageUrl = source == null ? currentUrl : source.getUrl();
+                if (scriptPageUrl == null || scriptPageUrl.length() == 0) scriptPageUrl = currentUrl;
+                response = userScriptNetwork().request(source, token, scriptId, args, scriptPageUrl,
                         scriptDocumentGeneration(source));
             } else if ("xhrAbort".equals(action)) {
                 userScriptNetwork().abort(token, args.optString("i", ""));
@@ -3052,7 +3079,7 @@ public final class MainActivity extends Activity implements Runnable {
                             scriptStore.matchesUrl(scriptId, current);
                 }
                 @Override public void scheduleCookieFlush() { MainActivity.this.scheduleCookieFlush(); }
-            });
+            }, tailnet);
         }
         return userScriptNetwork;
     }
@@ -5317,8 +5344,35 @@ public final class MainActivity extends Activity implements Runnable {
             toast("Android 8 的系统 WebView 不支持可靠的数据目录隔离；为避免伪无痕，本机不开放隐私窗口");
             return;
         }
-        try { startActivity(new Intent(this, PrivateActivity.class)); }
-        catch (Exception e) { toast("无法启动隐私窗口"); }
+        boolean tailnetActive = BuildConfig.TAILNET_ENABLED && tailnet != null && tailnet.isAvailable();
+        if (!tailnetActive) {
+            TailnetProxyState.clear(this);
+        } else {
+            if (tailnet.isStarting() || TailnetProxyState.isPending(this)) {
+                toast("Tailnet 正在连接，请稍后再打开隐私窗口");
+                return;
+            }
+            if (tailnet.isConnected() && !TailnetProxyState.isUsable(this)) {
+                toast("Tailnet 代理尚未就绪，请稍后重试");
+                return;
+            }
+            if (!tailnet.isConnected() && TailnetProxyState.isActive(this)
+                    && !TailnetProxyState.isUsable(this)) {
+                // A stale/corrupt snapshot from a killed process must not lock
+                // private browsing forever once Tailnet is already down.
+                TailnetProxyState.clear(this);
+            }
+            if (!tailnet.isConnected() && TailnetProxyState.isActive(this)) {
+                toast("Tailnet 正在断开，请稍后再打开隐私窗口");
+                return;
+            }
+        }
+        try {
+            Intent intent = new Intent(this, PrivateActivity.class);
+            intent.putExtra(PrivateActivity.EXTRA_TAILNET_ACTIVE,
+                    tailnetActive && tailnet.isConnected());
+            startActivity(intent);
+        } catch (Exception e) { toast("无法启动隐私窗口"); }
     }
 
     private void toggleCurrentBookmark() {
@@ -6635,34 +6689,59 @@ public final class MainActivity extends Activity implements Runnable {
 
     private void showBrowserSettings() {
         startupSessionPending = false;
-        String[] items = new String[] {
-                "广告拦截\n" + (adBlockEnabled ? "已开启" : "已关闭"),
-                "深色模式\n" + (nightMode ? "已开启" : "已关闭"),
-                "侧滑导航\n" + (edgeNavigationEnabled ? "已开启" : "已关闭"),
-                "标记页面广告\n" + (isNetworkPage(currentPageUrl) ? "点选并隐藏网页元素" : "请先打开网页"),
-                "浏览与搜索\n连接、启动和地址栏",
-                "主页与外观\n主页、布局和主题",
-                "脚本与拦截\n过滤器、规则和脚本",
-                "隐私与密码\n密码库、权限与数据",
-                "下载设置\n目录与下载策略",
-                "性能模式\n当前：" + modeLabel(),
-                "关于 Median\n版本信息与社区"
-        };
-        int[] icons = new int[] {
-                BrowserIconView.SHIELD, BrowserIconView.APPEARANCE, BrowserIconView.BACK,
-                BrowserIconView.CLEAN, BrowserIconView.SEARCH, BrowserIconView.HOME,
-                BrowserIconView.SCRIPT, BrowserIconView.KEY, BrowserIconView.DOWNLOAD,
-                BrowserIconView.SPEED, BrowserIconView.INFO
-        };
-        int[] kinds = new int[] {
-                adBlockEnabled ? SHEET_ROW_TOGGLE_ON : SHEET_ROW_TOGGLE_OFF,
-                nightMode ? SHEET_ROW_TOGGLE_ON : SHEET_ROW_TOGGLE_OFF,
-                edgeNavigationEnabled ? SHEET_ROW_TOGGLE_ON : SHEET_ROW_TOGGLE_OFF,
-                SHEET_ROW_ACTION,
-                SHEET_ROW_NAVIGATE, SHEET_ROW_NAVIGATE, SHEET_ROW_NAVIGATE,
-                SHEET_ROW_NAVIGATE, SHEET_ROW_NAVIGATE, SHEET_ROW_NAVIGATE,
-                SHEET_ROW_NAVIGATE
-        };
+        final boolean tailnetEnabled = BuildConfig.TAILNET_ENABLED;
+        ArrayList<String> itemList = new ArrayList<String>();
+        ArrayList<Integer> iconList = new ArrayList<Integer>();
+        ArrayList<Integer> kindList = new ArrayList<Integer>();
+
+        itemList.add("广告拦截\n" + (adBlockEnabled ? "已开启" : "已关闭"));
+        iconList.add(BrowserIconView.SHIELD);
+        kindList.add(adBlockEnabled ? SHEET_ROW_TOGGLE_ON : SHEET_ROW_TOGGLE_OFF);
+        itemList.add("深色模式\n" + (nightMode ? "已开启" : "已关闭"));
+        iconList.add(BrowserIconView.APPEARANCE);
+        kindList.add(nightMode ? SHEET_ROW_TOGGLE_ON : SHEET_ROW_TOGGLE_OFF);
+        itemList.add("侧滑导航\n" + (edgeNavigationEnabled ? "已开启" : "已关闭"));
+        iconList.add(BrowserIconView.BACK);
+        kindList.add(edgeNavigationEnabled ? SHEET_ROW_TOGGLE_ON : SHEET_ROW_TOGGLE_OFF);
+        itemList.add("标记页面广告\n" + (isNetworkPage(currentPageUrl) ? "点选并隐藏网页元素" : "请先打开网页"));
+        iconList.add(BrowserIconView.CLEAN);
+        kindList.add(SHEET_ROW_ACTION);
+        itemList.add("浏览与搜索\n连接、启动和地址栏");
+        iconList.add(BrowserIconView.SEARCH);
+        kindList.add(SHEET_ROW_NAVIGATE);
+        itemList.add("主页与外观\n主页、布局和主题");
+        iconList.add(BrowserIconView.HOME);
+        kindList.add(SHEET_ROW_NAVIGATE);
+        itemList.add("脚本与拦截\n过滤器、规则和脚本");
+        iconList.add(BrowserIconView.SCRIPT);
+        kindList.add(SHEET_ROW_NAVIGATE);
+        itemList.add("隐私与密码\n密码库、权限与数据");
+        iconList.add(BrowserIconView.KEY);
+        kindList.add(SHEET_ROW_NAVIGATE);
+        itemList.add("下载设置\n目录与下载策略");
+        iconList.add(BrowserIconView.DOWNLOAD);
+        kindList.add(SHEET_ROW_NAVIGATE);
+        itemList.add("性能模式\n当前：" + modeLabel());
+        iconList.add(BrowserIconView.SPEED);
+        kindList.add(SHEET_ROW_NAVIGATE);
+        if (tailnetEnabled) {
+            String tailnetStatus = tailnet == null || !tailnet.isAvailable() ? "未启用"
+                    : tailnet.isConnected() ? "已连接" : "未连接";
+            itemList.add("Tailnet\n" + tailnetStatus);
+            iconList.add(BrowserIconView.SHIELD);
+            kindList.add(SHEET_ROW_NAVIGATE);
+        }
+        final int aboutIndex = itemList.size();
+        itemList.add("关于 Median\n版本信息与社区");
+        iconList.add(BrowserIconView.INFO);
+        kindList.add(SHEET_ROW_NAVIGATE);
+
+        String[] items = itemList.toArray(new String[0]);
+        int[] icons = new int[iconList.size()];
+        for (int i = 0; i < icons.length; i++) icons[i] = iconList.get(i);
+        int[] kinds = new int[kindList.size()];
+        for (int i = 0; i < kinds.length; i++) kinds[i] = kindList.get(i);
+
         showDashboardSheet("设置", "常用开关与分类设置", items, icons, kinds, 2,
                 new int[] { 0, 4, 10 }, new String[] { "常用操作", "设置分类", "其他" }, new Runnable() {
             @Override public void run() { showMainMenu(); }
@@ -6699,9 +6778,212 @@ public final class MainActivity extends Activity implements Runnable {
                 else if (which == 7) showPrivacyDataSettings();
                 else if (which == 8) showDownloadSettings();
                 else if (which == 9) showPerformancePanel(MainActivity.this);
-                else showAbout(MainActivity.this);
+                else if (tailnetEnabled && which == 10) showTailnetSettings();
+                else if (which == aboutIndex) showAbout(MainActivity.this);
             }
         });
+    }
+
+    private void showTailnetSettings() {
+        if (tailnet == null || !tailnet.isAvailable()) {
+            toast("当前构建未包含 Tailnet 支持");
+            return;
+        }
+        final TailnetSettings settings = TailnetSettings.load(this);
+        final String login = tailnet.loginUrl();
+        String[] items = new String[] {
+                tailnet.isConnected() ? "断开 Tailnet" : "连接 Tailnet",
+                "连接配置\nHostname、Control URL、PreAuthKey",
+                "共享子网\n" + (settings.acceptRoutes ? "已开启" : "已关闭"),
+                "Exit node\n" + (settings.exitNode.length() == 0 ? "未启用" : "已选择"),
+                login.length() > 0
+                        ? "打开审批链接\n" + UiText.ellipsize(login, 52)
+                        : "连接状态\n" + UiText.ellipsize(tailnet.statusText(), 64)
+        };
+        int[] icons = new int[] {
+                BrowserIconView.SHIELD, BrowserIconView.KEY, BrowserIconView.HOME,
+                BrowserIconView.SEARCH, BrowserIconView.INFO
+        };
+        int[] kinds = new int[] {
+                SHEET_ROW_ACTION, SHEET_ROW_NAVIGATE, SHEET_ROW_ACTION,
+                SHEET_ROW_NAVIGATE, SHEET_ROW_ACTION
+        };
+        showActionSheet("Tailnet", tailnet.statusText(), items, icons, kinds, null,
+                new Runnable() {
+                    @Override public void run() { showBrowserSettings(); }
+                }, new SheetHandler() {
+                    @Override public void onItem(int which) {
+                        if (which == 0) {
+                            if (tailnet.isConnected()) {
+                                tailnet.stop();
+                                toast("正在断开 Tailnet");
+                            } else {
+                                tailnet.start();
+                                toast("正在连接 Tailnet");
+                            }
+                            uiHandler.postDelayed(new Runnable() {
+                                @Override public void run() {
+                                    if (!activityDestroyed) showTailnetSettings();
+                                }
+                            }, 500L);
+                        } else if (which == 1) {
+                            showTailnetConfigDialog();
+                        } else if (which == 2) {
+                            tailnet.setAcceptSharedRoutes(!settings.acceptRoutes);
+                            showTailnetSettings();
+                        } else if (which == 3) {
+                            showExitNodePicker();
+                        } else if (login.length() > 0) {
+                            loadInput(login);
+                        } else {
+                            toast(tailnet.statusText());
+                        }
+                    }
+                });
+    }
+
+    private void showTailnetConfigDialog() {
+        final TailnetSettings settings = TailnetSettings.load(this);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(4), dp(20), 0);
+        TextView hint = new TextView(this);
+        hint.setText("Control URL 留空使用 Tailscale 默认控制面；PreAuthKey 留空则等待管理员审批。");
+        hint.setTextSize(12f);
+        hint.setTextColor(MUTED);
+        hint.setPadding(0, 0, 0, dp(4));
+        box.addView(hint);
+        final EditText hostname = tailnetField("Hostname", settings.hostname,
+                InputType.TYPE_CLASS_TEXT);
+        final EditText controlUrl = tailnetField("Control URL（可留空）", settings.controlUrl,
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        final EditText authKey = tailnetField("PreAuthKey（可留空）", settings.authKey,
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        box.addView(hostname);
+        box.addView(controlUrl);
+        box.addView(authKey);
+        new AlertDialog.Builder(this)
+                .setTitle("Tailnet 连接配置")
+                .setView(box)
+                .setPositiveButton("保存", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        final String host = hostname.getText().toString();
+                        final String key = authKey.getText().toString();
+                        final String control = controlUrl.getText().toString();
+                        if (TailnetSettings.isInsecureControlUrl(control)) {
+                            new AlertDialog.Builder(MainActivity.this)
+                                    .setTitle("明文控制面")
+                                    .setMessage("Control URL 使用 http:// 且看起来不是内网地址。"
+                                            + "PreAuthKey 会以明文传输，确认继续？")
+                                    .setPositiveButton("仍然保存", new DialogInterface.OnClickListener() {
+                                        @Override public void onClick(DialogInterface dialog, int which) {
+                                            saveTailnetConnection(host, key, control);
+                                        }
+                                    })
+                                    .setNegativeButton("返回", new DialogInterface.OnClickListener() {
+                                        @Override public void onClick(DialogInterface dialog, int which) {
+                                            showTailnetSettings();
+                                        }
+                                    })
+                                    .setOnCancelListener(new DialogInterface.OnCancelListener() {
+                                        @Override public void onCancel(DialogInterface dialog) {
+                                            showTailnetSettings();
+                                        }
+                                    })
+                                    .show();
+                        } else {
+                            saveTailnetConnection(host, key, control);
+                        }
+                    }
+                })
+                .setNegativeButton("取消", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        showTailnetSettings();
+                    }
+                })
+                .setOnCancelListener(new DialogInterface.OnCancelListener() {
+                    @Override public void onCancel(DialogInterface dialog) { showTailnetSettings(); }
+                })
+                .show();
+    }
+
+    private void saveTailnetConnection(String host, String key, String control) {
+        tailnet.setConnection(host, key, control);
+        toast("Tailnet 配置已保存");
+        showTailnetSettings();
+    }
+
+    private EditText tailnetField(String hint, String value, int inputType) {
+        EditText field = new EditText(this);
+        field.setHint(hint);
+        field.setText(value == null ? "" : value);
+        field.setSingleLine(true);
+        field.setInputType(inputType);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        params.topMargin = dp(8);
+        field.setLayoutParams(params);
+        return field;
+    }
+
+    private void showExitNodePicker() {
+        if (tailnet == null || !tailnet.isConnected()) {
+            toast("请先连接 Tailnet");
+            return;
+        }
+        toast("正在读取 Exit node…");
+        boolean submitted = executeTask(scriptExecutor, new Runnable() {
+            @Override public void run() {
+                final String json = tailnet.exitNodesJson();
+                if (activityDestroyed) return;
+                uiHandler.post(new Runnable() {
+                    @Override public void run() {
+                        if (!activityDestroyed) showExitNodeDialog(json);
+                    }
+                });
+            }
+        });
+        if (!submitted) toast("后台任务繁忙，请稍后重试");
+    }
+
+    private void showExitNodeDialog(String json) {
+        final ArrayList<String> labels = new ArrayList<String>();
+        final ArrayList<String> ids = new ArrayList<String>();
+        labels.add("不启用");
+        ids.add("");
+        try {
+            JSONArray nodes = new JSONArray(json);
+            for (int i = 0; i < nodes.length(); i++) {
+                JSONObject node = nodes.optJSONObject(i);
+                if (node == null) continue;
+                String id = node.optString("id", "");
+                if (id.length() == 0) continue;
+                String name = node.optString("hostName", "");
+                if (name.length() == 0) name = node.optString("dnsName", id);
+                labels.add(name + (node.optBoolean("online", false) ? "" : "（离线）")
+                        + (node.optBoolean("selected", false) ? " · 当前" : ""));
+                ids.add(id);
+            }
+        } catch (Exception ignored) {
+            // Keep the clear action usable if the bridge returns a malformed list.
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Exit node")
+                .setItems(labels.toArray(new String[0]), new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        tailnet.setExitNode(ids.get(which));
+                        showTailnetSettings();
+                    }
+                })
+                .setNegativeButton("取消", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        showTailnetSettings();
+                    }
+                })
+                .setOnCancelListener(new DialogInterface.OnCancelListener() {
+                    @Override public void onCancel(DialogInterface dialog) { showTailnetSettings(); }
+                })
+                .show();
     }
 
     private void showBrowsingSettings() {
@@ -7314,7 +7596,7 @@ public final class MainActivity extends Activity implements Runnable {
                 else if (which == 1) openDownloadedFile(item, true);
                 else if (which == 2) enqueueDownloadAdvanced(item.url,
                         webView == null ? null : webView.getSettings().getUserAgentString(), null,
-                        item.mime, item.filename, downloadContextHeaders(webView, item.url));
+                        item.mime, item.filename, downloadContextHeaders(webView, item.url), item.publicOnly);
                 else if (which == 3) copyText("下载地址", item.url, "下载地址已复制");
                 else if (which == 4) calculateDownloadSha256(item);
                 else if (which == 5) showDownloadDetails(item);

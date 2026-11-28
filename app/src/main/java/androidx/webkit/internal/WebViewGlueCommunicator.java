@@ -9,6 +9,7 @@ import android.webkit.WebView;
 
 import androidx.webkit.ScriptHandler;
 
+import org.chromium.support_lib_boundary.ProxyControllerBoundaryInterface;
 import org.chromium.support_lib_boundary.ScriptHandlerBoundaryInterface;
 import org.chromium.support_lib_boundary.WebSettingsBoundaryInterface;
 import org.chromium.support_lib_boundary.WebViewProviderBoundaryInterface;
@@ -43,6 +44,19 @@ public final class WebViewGlueCommunicator {
     /** A non-blocking optional path for startup connection hints. */
     public static WebViewProviderFactoryBoundaryInterface getFactoryIfLoaded() {
         return features == null ? null : factory;
+    }
+
+    /** Returns the provider factory after init; throws when the support boundary is absent. */
+    public static WebViewProviderFactoryBoundaryInterface getFactory() {
+        load();
+        if (factory == null) throw new UnsupportedOperationException(state);
+        return factory;
+    }
+
+    /** Returns Chromium's process-wide proxy controller boundary. */
+    public static ProxyControllerBoundaryInterface getProxyController() {
+        return BoundaryInterfaceReflectionUtil.castToSuppLibClass(
+                ProxyControllerBoundaryInterface.class, getFactory().getProxyController());
     }
 
     public static ScriptHandler addDocumentStartJavaScript(

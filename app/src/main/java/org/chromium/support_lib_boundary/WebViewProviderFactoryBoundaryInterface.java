@@ -12,6 +12,7 @@ public interface WebViewProviderFactoryBoundaryInterface {
     String[] getSupportedFeatures();
     InvocationHandler getStatics();
     InvocationHandler getProfileStore();
+    InvocationHandler getProxyController();
 
     /** Chromium ASYNC_WEBVIEW_STARTUP_V2 protocol; keys follow the official boundary API. */
     void startUpWebView(Consumer<BiConsumer<Integer, Object>> config,
