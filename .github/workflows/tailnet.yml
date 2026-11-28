@@ -123,7 +123,7 @@ jobs:
       - name: Install static check dependency
         run: sudo apt-get update && sudo apt-get install -y ripgrep
       - name: Enable shell entry points
-        run: chmod +x gradlew
+        run: chmod +x gradlew tools/*.sh tools/tests/*.sh
       - name: Static checks
         run: bash tools/static_checks.sh
       - name: Assemble debug candidate
