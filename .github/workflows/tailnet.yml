@@ -299,11 +299,14 @@ jobs:
         run: |
           sudo chmod 666 /dev/kvm || true
           nohup emulator -avd median-ci -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot > "$RUNNER_TEMP/emulator.log" 2>&1 &
-          timeout 300 adb wait-for-device
-          timeout 240 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = "1" ]; do sleep 2; done'
+          timeout 600 adb wait-for-device
+          timeout 600 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = "1" ]; do sleep 2; done'
           adb shell settings put global window_animation_scale 0
           adb shell settings put global transition_animation_scale 0
           adb shell settings put global animator_duration_scale 0
+      - name: Show emulator log on failure
+        if: failure()
+        run: cat "$RUNNER_TEMP/emulator.log"
       - name: Run Tailnet proxy policy tests
         run: |
           ./gradlew --no-daemon connectedDebugAndroidTest \
