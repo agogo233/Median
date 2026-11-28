@@ -114,6 +114,7 @@ node.dataPlaneLastError()              // 数据面重建失败详情（"" = 完
 - `workflow_dispatch` 手动触发：
   - `loopback_e2e=true`：用 `headscale_version` 指定的固定版本真起 Headscale + 双 tsnet 节点跑完整矩阵（含数据面自愈），并上传日志
   - `build_debug` / `build_release`：分别构建 arm64+amd64 debug 与 arm64 release 候选
+  - `run_instrumentation=true`：在模拟器运行 Tailnet 代理策略测试（需同时 `build_debug=true`）；不随 push 触发
 
 ## 环回复现（本机即可，无需真机）
 
