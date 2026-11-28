@@ -311,8 +311,7 @@ jobs:
         run: |
           ./gradlew --no-daemon connectedDebugAndroidTest \
             -PmedianTailnet=true \
-            -PmedianTailnetAar=tailnet/tsnet-android/out/tsnetbridge-debug.aar \
-            -Pandroid.testInstrumentationRunnerArguments.class=com.xinyv.median.tailnet.TailnetProxyPolicyTest
+            -PmedianTailnetAar=tailnet/tsnet-android/out/tsnetbridge-debug.aar
       - name: Show emulator log on failure
         if: failure()
         run: cat "$RUNNER_TEMP/emulator.log"
