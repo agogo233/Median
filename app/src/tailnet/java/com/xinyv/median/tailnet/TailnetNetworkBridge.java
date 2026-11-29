@@ -9,7 +9,6 @@ import android.net.NetworkCapabilities;
 import android.os.Build;
 
 import org.json.JSONArray;
-import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.net.InetAddress;
@@ -91,7 +90,7 @@ final class TailnetNetworkBridge {
             Tsnetbridge.setAndroidNetworkInterfaces(payload.toString(), defaultIfName);
         } catch (SecurityException ignored) {
             return;
-        } catch (JSONException | RuntimeException | LinkageError ignored) {
+        } catch (Exception | LinkageError ignored) {
         }
     }
 }
