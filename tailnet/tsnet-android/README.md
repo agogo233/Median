@@ -19,7 +19,7 @@
 | UDP 往返（需 TCP 预热 disco 路径） | ✅ |
 | 端口转发 plumbing | ✅ |
 | SOCKS5 token 门禁（错误 token/无认证被拒） | ✅ |
-| HTTP 代理（CONNECT + absolute-form 普通 HTTP，WebView 路径） | ✅（新增普通 HTTP 单测，待跑） |
+| HTTP 代理（CONNECT + absolute-form 普通 HTTP，WebView 路径） | ✅（Go 单测 + push 门禁的 Headscale 环回复现） |
 | 共享路由 RouteAll（默认开启）/ split DNS 读取 / exit node 选择 / CIDR 列表 | 代码已接入，待 Headscale 环回验证 |
 | 并发代理客户端（SOCKS5/HTTP 各 4 路） | ✅ |
 | 重启回归（Stop→Start 复用身份 + 数据路径） | ✅ |
@@ -45,14 +45,14 @@ ListRoutes()                // JSON: primary 共享子网 CIDR 字符串数组
 
 ## 自愈与韧性设计
 
-- **秒级网络切换**：Kotlin 侧 `TsnetNetworkMonitor` 用系统网络回调（Wi-Fi↔蜂窝/链路变化）把接口快照（JSON）喂给 Go；有效快照替换启动期的静态接口枚举，并告知 tsnet 当前默认路由接口，magicsock 重新绑定新出口，**无需重启节点**。
+- **秒级网络切换**：生产 Median 由 Java 桥 `TailnetNetworkBridge`（`app/src/tailnet`）注册系统网络回调（Wi-Fi↔蜂窝/链路变化）把接口快照（JSON）喂给 Go；Kotlin 参考实现 `TsnetNetworkMonitor` 仅 demo 使用，不进 APK。有效快照替换启动期的静态接口枚举，并告知 tsnet 当前默认路由接口，magicsock 重新绑定新出口，**无需重启节点**。
 - **兜底 watcher**：5s 轮询 + 20s 离线阈值，节点持续离线才整体重启（复用 dataDir 持久身份，不消耗新 AuthKey）；回调序列 `running → recovering → starting → running`，上层可用 `recovering` 驱动“后台自愈中”的转圈 UI。
 - **数据面自动恢复**：重启前记住期望的代理/转发/UDP 配置，Start 成功后原样重建（SOCKS/HTTP/转发同端口、UDP 句柄保持原 id，上层句柄继续有效）。重建失败按 watcher tick 重试，**连续 3 轮失败即停止并置“数据面不完整”**（`dataPlaneLastError()` 可查），转手动恢复。
 - **瞬时故障不杀服务**：SOCKS/HTTP/转发的 accept 循环对瞬时错误 100ms→1s 指数退避；握手阶段 30s 截止（防卡死客户端钉住协程）。
 - **panic 兜底**：所有 JNI 可达入口与 accept/处理协程均 recover，把崩溃降级为日志+错误，避免进程级崩溃。
 - **keyless 网页批准**：AuthKey 留空时从节点日志中钓出批准 URL（`loginUrl()`），首次注册给 15 分钟等待窗口；成功后写持久标记，后续启动回到 60s 短窗口。临时节点（`setEphemeral`）离线即注销，勿与 keyless 组合。
-- **明文控制面门**：`TsnetSecurity.isInsecureControlUrl()` 对 http:// 公网控制面返回 true，接入方应弹确认；回环/内网/tailnet CGNAT 豁免。
-- **fail-closed 代理选择**：`TsnetFailClosedProxySelector` 在代理端口未就绪时把流量送进必死端口（127.0.0.1:1），而不是让客户端回退明文直连。
+- **明文控制面门**（Kotlin 参考实现，Median 生产路径未接入）：`TsnetSecurity.isInsecureControlUrl()` 对 http:// 公网控制面返回 true，接入方应弹确认；回环/内网/tailnet CGNAT 豁免。
+- **fail-closed 代理选择**（Kotlin 参考实现，Median 生产由 Java 层 `shouldProxyHost`/`failProxy` 承担）：`TsnetFailClosedProxySelector` 在代理端口未就绪时把流量送进必死端口（127.0.0.1:1），而不是让客户端回退明文直连。
 
 ## 体积与性能基线（本机实测）
 

@@ -4,7 +4,7 @@
 
 ## 来源
 
-- 原始工作树：`/home/git/working/MyWorking/tsnet-android`
+- 原始工作树：本地 `tsnet-android` 工作树（不记录本机路径，溯源以下方来源提交为准）
 - 来源提交：`e3b5ea2f52b0`
 - 提交时间：2026-11-26T08:45:35Z
 - 迁移日期：2026-11-27

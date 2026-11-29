@@ -238,6 +238,11 @@
   .frozen li { display: flex; gap: 8px; color: var(--muted); font-size: 11px; line-height: 1.5; }
   .frozen li::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--teal); margin-top: 5px; flex: none; }
   .footer { color: #52667b; font-size: 10px; text-align: center; margin-top: 24px; line-height: 1.6; }
+  .notice {
+    margin-bottom: 14px; padding: 9px 12px; border-radius: 10px;
+    border: 1px solid rgba(242,184,75,.35); background: rgba(242,184,75,.08);
+    color: var(--amber); font-size: 12px; line-height: 1.55;
+  }
   @media (max-width: 1020px) {
     .layout { grid-template-columns: 1fr; }
     .side { order: 2; }
@@ -253,6 +258,7 @@
 </head>
 <body>
 <div class="app">
+  <div class="notice">⚠ 本页为交互原型模拟，不发起真实网络请求；能力表中的"支持/不支持"是方案边界说明，以 tailnet/README 与 CI 门禁结果为准。</div>
   <header class="top">
     <div class="brand">
       <div class="mark">M</div>
