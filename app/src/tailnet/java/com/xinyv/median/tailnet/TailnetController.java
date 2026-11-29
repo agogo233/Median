@@ -523,9 +523,9 @@ final class TailnetController implements TailnetGateway {
 
     /**
      * Internal page classification. Public Funnel names under *.ts.net and
-     * full-tunnel default routes (0.0.0.0/0, ::/0) are intentionally excluded
-     * because they can describe public destinations; treating them as internal
-     * would let a public page reach Tailnet-only targets.
+     * full or split default routes (0.0.0.0/0, ::/0, /1 pairs) are intentionally
+     * excluded because they can describe public destinations; treating them as
+     * internal would let a public page reach Tailnet-only targets.
      */
     @Override public boolean isTailnetInternalHost(String rawHost) {
         String host = normalizeHost(rawHost);
@@ -572,7 +572,9 @@ final class TailnetController implements TailnetGateway {
                 JSONArray routes = new JSONArray(routesJson);
                 for (int i = 0; i < routes.length(); i++) {
                     String route = routes.optString(i, "");
-                    if (!(skipDefaultRoutes && isDefaultRoute(route)) && cidrContains(route, host)) return true;
+                    if (!(skipDefaultRoutes && isDefaultRoute(route))
+                            && !(skipDefaultRoutes && isDefaultRouteHalf(route))
+                            && cidrContains(route, host)) return true;
                 }
             } catch (Exception ignored) {
                 return null;
@@ -835,13 +837,24 @@ final class TailnetController implements TailnetGateway {
         if (json == null || json.length() == 0) return false;
         try {
             JSONArray routes = new JSONArray(json);
+            boolean lowerV4 = false;
+            boolean upperV4 = false;
+            boolean lowerV6 = false;
+            boolean upperV6 = false;
             for (int i = 0; i < routes.length(); i++) {
-                if (isDefaultRoute(routes.optString(i, "").trim())) return true;
+                String route = routes.optString(i, "").trim().toLowerCase(Locale.ROOT);
+                if (isDefaultRoute(route)) return true;
+                if (isDefaultRouteHalf(route)) {
+                    if (route.equals("0.0.0.0/1")) lowerV4 = true;
+                    else if (route.equals("128.0.0.0/1")) upperV4 = true;
+                    else if (route.equals("::/1")) lowerV6 = true;
+                    else if (route.equals("8000::/1")) upperV6 = true;
+                }
             }
+            return (lowerV4 && upperV4) || (lowerV6 && upperV6);
         } catch (Exception ignored) {
             return false;
         }
-        return false;
     }
 
     private static boolean isDefaultRoute(String cidr) {
@@ -850,6 +863,13 @@ final class TailnetController implements TailnetGateway {
         if (slash <= 0) return false;
         try { return Integer.parseInt(cidr.substring(slash + 1).trim()) == 0; }
         catch (NumberFormatException ignored) { return false; }
+    }
+
+    private static boolean isDefaultRouteHalf(String cidr) {
+        if (cidr == null) return false;
+        String route = cidr.trim().toLowerCase(Locale.ROOT);
+        return route.equals("0.0.0.0/1") || route.equals("128.0.0.0/1")
+                || route.equals("::/1") || route.equals("8000::/1");
     }
 
     private static boolean cidrContains(String cidr, String host) {

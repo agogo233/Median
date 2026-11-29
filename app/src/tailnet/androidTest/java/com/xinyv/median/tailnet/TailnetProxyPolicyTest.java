@@ -26,12 +26,14 @@ public final class TailnetProxyPolicyTest {
         set(controller, "dnsReady", true);
         set(controller, "routesReady", true);
         set(controller, "dnsJson", "{\"magicDnsSuffix\":\"tailnet.example\"}");
-        set(controller, "routesJson", "[\"100.64.0.0/10\",\"0.0.0.0/0\"]");
+        set(controller, "routesJson", "[\"100.64.0.0/10\",\"0.0.0.0/0\",\"0.0.0.0/1\",\"128.0.0.0/1\",\"::/1\",\"8000::/1\"]");
 
         assertTrue("MagicDNS suffix must be internal", controller.isTailnetInternalHost("nas.tailnet.example"));
         assertTrue("Tailnet CIDR must be internal", controller.isTailnetInternalHost("100.64.0.5"));
         assertFalse("Default route must not classify public IPs as internal",
                 controller.isTailnetInternalHost("8.8.8.8"));
+        assertFalse("Split default routes must not classify public IPs as internal",
+                controller.isTailnetInternalHost("2001:4860:4860::8888"));
         assertFalse("Public Funnel namespace must not be internal",
                 controller.isTailnetInternalHost("node.ts.net"));
     }
@@ -61,11 +63,12 @@ public final class TailnetProxyPolicyTest {
                 "addSubnetRoutes", ProxyConfig.Builder.class, String.class);
         addRoutes.setAccessible(true);
         Boolean parsed = (Boolean) addRoutes.invoke(null, builder,
-                "[\"100.64.0.0/10\",\"0.0.0.0/0\",\"fd7a:115c:a1e0::/48\"]");
+                "[\"100.64.0.0/10\",\"0.0.0.0/0\",\"0.0.0.0/1\",\"fd7a:115c:a1e0::/48\"]");
         assertTrue(parsed);
 
         List<String> rules = builder.build().getBypassRules();
         assertTrue(rules.contains("100.64.0.0/10"));
+        assertTrue(rules.contains("0.0.0.0/1"));
         assertTrue(rules.contains("fd7a:115c:a1e0::/48"));
         assertFalse("A default route would bypass the Tailnet proxy entirely",
                 rules.contains("0.0.0.0/0"));
@@ -75,7 +78,10 @@ public final class TailnetProxyPolicyTest {
         Method detect = TailnetController.class.getDeclaredMethod("routesContainDefault", String.class);
         detect.setAccessible(true);
         assertTrue((Boolean) detect.invoke(null, "[\"100.64.0.0/10\",\"0.0.0.0/0\"]"));
+        assertTrue((Boolean) detect.invoke(null, "[\"0.0.0.0/1\",\"128.0.0.0/1\"]"));
+        assertTrue((Boolean) detect.invoke(null, "[\"::/1\",\"8000::/1\"]"));
         assertFalse((Boolean) detect.invoke(null, "[\"100.64.0.0/10\"]"));
+        assertFalse((Boolean) detect.invoke(null, "[\"0.0.0.0/1\"]"));
     }
 
     private static void set(Object target, String name, Object value) throws Exception {
