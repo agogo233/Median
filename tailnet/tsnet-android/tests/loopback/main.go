@@ -378,8 +378,15 @@ func testFullTailnet(authKey, controlURL, hostname string) {
 				if uerr != nil {
 					check("full: self-heal udp round trip", uerr)
 				} else {
-					check("full: self-heal udp round trip",
-						assertEq(string(rv2.Data), "e2e-selfheal-udp") && rv2.Src != "")
+					check("full: self-heal udp round trip", func() error {
+						if err := assertEq(string(rv2.Data), "e2e-selfheal-udp"); err != nil {
+							return err
+						}
+						if rv2.Src == "" {
+							return errors.New("empty UDP source address")
+						}
+						return nil
+					}())
 				}
 			}
 			n.CloseLocalForward(fport2)

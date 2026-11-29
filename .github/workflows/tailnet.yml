@@ -338,9 +338,42 @@ jobs:
           adb shell settings put global animator_duration_scale 0
       - name: Run Tailnet proxy policy tests
         run: |
-          ./gradlew --no-daemon connectedDebugAndroidTest \
-            -PmedianTailnet=true \
-            -PmedianTailnetAar=tailnet/tsnet-android/out/tsnetbridge-debug.aar
+          set -euo pipefail
+          report_dir=app/build/outputs/androidTest-results/connected
+          for attempt in 1 2; do
+            set +e
+            ./gradlew --no-daemon connectedDebugAndroidTest \
+              -PmedianTailnet=true \
+              -PmedianTailnetAar=tailnet/tsnet-android/out/tsnetbridge-debug.aar \
+              --info
+            status=$?
+            set -e
+            tests=$(find "$report_dir" -name '*.xml' -type f -print0 2>/dev/null | xargs -0 -r grep -h -o 'tests="[0-9]*"' | awk -F'"' '{s+=$2} END {print s+0}') || tests=0
+            if [ "$status" -eq 0 ] && [ "$tests" -gt 0 ]; then
+              break
+            fi
+            if [ "$tests" -gt 0 ]; then
+              echo "instrumentation tests failed with $tests results" >&2
+              exit 1
+            fi
+            echo "instrumentation produced no test results (attempt $attempt)" >&2
+            if [ "$attempt" = 2 ]; then
+              exit 1
+            fi
+            adb emu kill >/dev/null 2>&1 || true
+            for i in $(seq 1 30); do
+              if ! adb devices | grep -F 'emulator-' >/dev/null 2>&1; then break; fi
+              sleep 1
+            done
+            nohup "$ANDROID_HOME/emulator/emulator" -avd median-ci -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot >> "$RUNNER_TEMP/emulator.log" 2>&1 &
+            if ! timeout 600 adb wait-for-device || ! timeout 600 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = "1" ]; do sleep 2; done'; then
+              echo "emulator restart failed" >&2
+              exit 1
+            fi
+            adb shell settings put global window_animation_scale 0
+            adb shell settings put global transition_animation_scale 0
+            adb shell settings put global animator_duration_scale 0
+          done
       - name: Show emulator log on failure
         if: failure()
         run: cat "$RUNNER_TEMP/emulator.log"
@@ -348,7 +381,7 @@ jobs:
         if: failure()
         run: |
           find app/build/outputs/androidTest-results/connected -name '*.xml' -type f -print0 | xargs -0 -r cat
-          adb logcat -d -t 500 || true
+          adb logcat -d -t 2000 | grep -iE 'instrument|TestRunner|FATAL|TailnetProxyPolicyTest' || true
       - name: Upload reports
         if: always()
         uses: actions/upload-artifact@v4
