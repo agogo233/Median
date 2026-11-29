@@ -44,6 +44,7 @@ final class TailnetController implements TailnetGateway {
     private static final long RECOVERY_GRACE_MS = 90_000L;
     private static final long RECOVERY_RETRY_MS = 1_000L;
     private final Context context;
+    private final TailnetNetworkBridge networkBridge;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Executor mainExecutor = new Executor() {
         @Override public void execute(Runnable command) { main.post(command); }
@@ -180,6 +181,7 @@ final class TailnetController implements TailnetGateway {
 
     TailnetController(Context context) {
         this.context = context.getApplicationContext();
+        this.networkBridge = new TailnetNetworkBridge(this.context);
         // A fresh controller means this process has no live WebView proxy yet.
         // Remove any snapshot left by a killed main process so a stale local port
         // can never be reused by another app.
@@ -243,12 +245,15 @@ final class TailnetController implements TailnetGateway {
             snapshot = settings;
         }
         TailnetProxyState.publishPending(context);
+        networkBridge.start();
+        networkBridge.inject();
         try {
             worker.execute(new Runnable() {
                 @Override public void run() { startBlocking(snapshot); }
             });
         } catch (RejectedExecutionException rejected) {
             TailnetProxyState.clear(context);
+            networkBridge.stop();
             synchronized (lock) {
                 starting = false;
                 stateText = "连接失败";
@@ -271,6 +276,7 @@ final class TailnetController implements TailnetGateway {
             if (stopRequested) {
                 return;
             }
+            networkBridge.inject();
             Tsnetbridge.start();
 
             if (stopRequested) {
@@ -338,6 +344,7 @@ final class TailnetController implements TailnetGateway {
     }
 
     private void failStart(Throwable error) {
+        networkBridge.stop();
         cleanupBridge();
         synchronized (lock) {
             if (stopRequested) {
@@ -384,6 +391,7 @@ final class TailnetController implements TailnetGateway {
             recoveryDeadline = 0L;
             stateText = "正在断开…";
         }
+        networkBridge.stop();
         try {
             Tsnetbridge.stopHTTPProxy();
         } catch (RuntimeException | LinkageError ignored) {}
@@ -422,6 +430,7 @@ final class TailnetController implements TailnetGateway {
     private void finishStopped() {
         // Clear the snapshot before releasing `starting`; otherwise a new
         // start can publish a pending snapshot that this teardown then deletes.
+        networkBridge.stop();
         main.removeCallbacks(proxyHealth);
         main.removeCallbacks(proxyRetry);
         TailnetProxyState.clear(context);
