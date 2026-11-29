@@ -33,7 +33,7 @@ on:
         default: true
         type: boolean
       loopback_e2e:
-        description: Run the headscale loopback end-to-end matrix
+        description: Re-run the headscale loopback end-to-end matrix on manual dispatch (push always runs it)
         required: false
         default: false
         type: boolean
@@ -43,7 +43,7 @@ on:
         default: v0.26.1
         type: string
       run_instrumentation:
-        description: Run Tailnet proxy policy instrumented tests (requires build_debug)
+        description: Re-run instrumented proxy policy tests on manual dispatch (push always runs it; requires build_debug)
         required: false
         default: false
         type: boolean
@@ -77,7 +77,7 @@ jobs:
         run: make verify-android
 
   loopback-e2e:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.loopback_e2e }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.loopback_e2e }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -89,10 +89,16 @@ jobs:
           cache-dependency-path: tailnet/tsnet-android/go/go.sum
       - name: Install headscale
         env:
-          HEADSCALE_VERSION: ${{ inputs.headscale_version }}
+          HEADSCALE_VERSION: ${{ inputs.headscale_version || 'v0.26.1' }}
         run: |
           set -euo pipefail
-          go install "github.com/juanfont/headscale/cmd/headscale@${HEADSCALE_VERSION}"
+          for attempt in 1 2 3; do
+            if go install "github.com/juanfont/headscale/cmd/headscale@${HEADSCALE_VERSION}"; then
+              break
+            fi
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            sleep 5
+          done
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: Build loopback fixtures
         working-directory: tailnet/tsnet-android/tests/loopback
@@ -103,11 +109,17 @@ jobs:
       - name: Start headscale control plane
         run: |
           set -euo pipefail
-          headscale serve -c tailnet/tsnet-android/tests/loopback/headscale.yaml > headscale.log 2>&1 &
-          echo $! > headscale.pid
-          sleep 5
-          headscale users create -c tailnet/tsnet-android/tests/loopback/headscale.yaml tester
-          key=$(headscale preauthkeys create -c tailnet/tsnet-android/tests/loopback/headscale.yaml --user 1 --reusable --expiration 24h | awk 'NR == 1 {print $1}')
+          config=tailnet/tsnet-android/tests/loopback/headscale.yaml
+          headscale serve -c "$config" > headscale.log 2>&1 &
+          echo "$!" > headscale.pid
+          ready=0
+          for i in $(seq 1 30); do
+            if headscale users list -c "$config" >/dev/null 2>&1; then ready=1; break; fi
+            sleep 2
+          done
+          test "$ready" = 1 || { echo 'headscale did not become ready' >&2; exit 1; }
+          headscale users create -c "$config" tester
+          key=$(headscale preauthkeys create -c "$config" --user 1 --reusable --expiration 24h | awk 'NR == 1 {print $1}')
           test -n "$key"
           echo "::add-mask::$key"
           echo "PREAUTHKEY=$key" >> "$GITHUB_ENV"
@@ -266,7 +278,7 @@ jobs:
           path: candidate/
 
   instrumentation:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_instrumentation && inputs.build_debug }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.run_instrumentation && inputs.build_debug) }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     needs: [aar, app]
@@ -300,10 +312,27 @@ jobs:
           echo no | "$AVDMANAGER" create avd --force --name median-ci --package 'system-images;android-35;google_apis;x86_64'
       - name: Start emulator
         run: |
+          set -euo pipefail
           sudo chmod 666 /dev/kvm || true
-          nohup "$ANDROID_HOME/emulator/emulator" -avd median-ci -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot > "$RUNNER_TEMP/emulator.log" 2>&1 &
-          timeout 600 adb wait-for-device
-          timeout 600 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = "1" ]; do sleep 2; done'
+          emulator_pid=
+          for attempt in 1 2; do
+            if [ -n "$emulator_pid" ]; then
+              kill "$emulator_pid" >/dev/null 2>&1 || true
+              wait "$emulator_pid" >/dev/null 2>&1 || true
+              sleep 2
+            fi
+            adb emu kill >/dev/null 2>&1 || true
+            nohup "$ANDROID_HOME/emulator/emulator" -avd median-ci -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot >> "$RUNNER_TEMP/emulator.log" 2>&1 &
+            emulator_pid=$!
+            if timeout 600 adb wait-for-device && \
+               timeout 600 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = "1" ]; do sleep 2; done'; then
+              break
+            fi
+            if [ "$attempt" = 2 ]; then
+              echo "emulator failed to boot" >&2
+              exit 1
+            fi
+          done
           adb shell settings put global window_animation_scale 0
           adb shell settings put global transition_animation_scale 0
           adb shell settings put global animator_duration_scale 0
