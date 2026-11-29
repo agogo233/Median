@@ -100,8 +100,10 @@ final class TailnetController implements TailnetGateway {
                     @Override public void run() { applyProxy(); }
                 });
             } else if ("closed".equals(state)) {
-                recovering = false;
-                recoveryDeadline = 0L;
+                synchronized (lock) {
+                    recovering = false;
+                    recoveryDeadline = 0L;
+                }
                 main.removeCallbacks(proxyRetry);
                 TailnetProxyState.clear(context);
             } else if ("error".equals(state)) {
@@ -114,8 +116,10 @@ final class TailnetController implements TailnetGateway {
                         @Override public void run() { applyProxy(); }
                     }, PROXY_HEALTH_MS);
                 } else {
-                    recovering = false;
-                    recoveryDeadline = 0L;
+                    synchronized (lock) {
+                        recovering = false;
+                        recoveryDeadline = 0L;
+                    }
                     main.removeCallbacks(proxyRetry);
                     TailnetProxyState.clear(context);
                 }
@@ -148,7 +152,11 @@ final class TailnetController implements TailnetGateway {
                         } catch (RuntimeException | LinkageError error) {
                             alive = false;
                         }
-                        if (!alive && !recovering) {
+                        boolean inRecovery;
+                        synchronized (lock) {
+                            inRecovery = recovering;
+                        }
+                        if (!alive && !inRecovery) {
                             main.post(new Runnable() {
                                 @Override public void run() {
                                     failProxy("Tailnet HTTP 代理已停止");
@@ -617,9 +625,11 @@ final class TailnetController implements TailnetGateway {
     }
 
     private void beginRecovery() {
-        recovering = true;
-        if (recoveryDeadline == 0L) {
-            recoveryDeadline = System.currentTimeMillis() + RECOVERY_GRACE_MS;
+        synchronized (lock) {
+            recovering = true;
+            if (recoveryDeadline == 0L) {
+                recoveryDeadline = System.currentTimeMillis() + RECOVERY_GRACE_MS;
+            }
         }
     }
 
@@ -655,14 +665,19 @@ final class TailnetController implements TailnetGateway {
             return;
         }
         if (!httpProxyRunning) {
-            if (!recovering) {
+            boolean recoveryActive;
+            long deadline;
+            synchronized (lock) {
+                recoveryActive = recovering;
+                deadline = recoveryDeadline;
+                if (recoveryActive && deadline == 0L) {
+                    deadline = System.currentTimeMillis() + RECOVERY_GRACE_MS;
+                    recoveryDeadline = deadline;
+                }
+            }
+            if (!recoveryActive) {
                 failProxy("Tailnet HTTP 代理已停止");
                 return;
-            }
-            long deadline = recoveryDeadline;
-            if (deadline == 0L) {
-                recoveryDeadline = System.currentTimeMillis() + RECOVERY_GRACE_MS;
-                deadline = recoveryDeadline;
             }
             if (System.currentTimeMillis() >= deadline) {
                 failProxy("Tailnet 代理恢复超时");
@@ -723,8 +738,10 @@ final class TailnetController implements TailnetGateway {
                 // Do not clear recovery while the watcher is still tearing the
                 // old listener down (recovering) or before Start completes
                 // (starting); otherwise a health tick can race the restart.
-                recovering = false;
-                recoveryDeadline = 0L;
+                synchronized (lock) {
+                    recovering = false;
+                    recoveryDeadline = 0L;
+                }
                 main.removeCallbacks(proxyRetry);
             }
         } catch (RuntimeException | LinkageError error) {
@@ -759,10 +776,11 @@ final class TailnetController implements TailnetGateway {
         try {
             JSONObject config = new JSONObject(json);
             // Single-label MagicDNS names are resolved by the tsnet peer table;
-            // Chromium otherwise sends them through the system resolver. The
-            // <-loopback> exclusion must precede <local> so localhost stays direct.
-            builder.addBypassRule("<-loopback>");
+            // Chromium otherwise sends them through the system resolver. Under
+            // reverse bypass, <local> must precede <-loopback> so localhost
+            // stays direct: later rules override earlier ones.
             builder.addBypassRule("<local>");
+            builder.addBypassRule("<-loopback>");
             addDomain(builder, config.optString("magicDnsSuffix", ""));
             JSONArray search = config.optJSONArray("searchDomains");
             if (search != null) {

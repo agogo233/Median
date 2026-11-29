@@ -32,7 +32,7 @@ if rg -n 'median-debug|STOREPASS:-android|versionName=.1\.3\.|Median Browser 1\.
   echo 'Stale release/debug metadata found.' >&2
   exit 1
 fi
-if [[ -e gradle.local.properties ]] || find . -path './out' -prune -o -path './_oldsource' -prune -o -name '*.p12' -print | grep -q .; then
+if [[ -e gradle.local.properties ]] || find . -path './out' -prune -o -path './_oldsource' -prune -o -name '*.p12' -print -quit | grep -q .; then
   echo 'Release signing material must stay outside the source delivery tree.' >&2
   exit 1
 fi

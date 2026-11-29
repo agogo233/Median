@@ -1,5 +1,6 @@
 package com.xinyv.median.tailnet;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
@@ -47,6 +48,8 @@ public final class TailnetProxyPolicyTest {
         List<String> rules = builder.build().getBypassRules();
         assertTrue(rules.contains("<-loopback>"));
         assertTrue(rules.contains("<local>"));
+        assertEquals("'<local>' must be the first bypass rule", 0, rules.indexOf("<local>"));
+        assertEquals("'<-loopback>' must immediately follow '<local>'", 1, rules.indexOf("<-loopback>"));
         assertTrue(rules.contains("tailnet.example"));
         assertTrue(rules.contains("*.tailnet.example"));
         assertTrue(rules.contains("nas.tailnet.example"));

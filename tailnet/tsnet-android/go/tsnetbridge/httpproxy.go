@@ -261,6 +261,7 @@ func (s *httpProxyServer) handleHTTP(c net.Conn, req *http.Request, br *bufio.Re
 		return
 	}
 	defer target.Close()
+	_ = target.raw().SetReadDeadline(time.Now().Add(httpHandshakeTimeout))
 
 	upgrade := strings.TrimSpace(req.Header.Get("Upgrade")) != ""
 	out := req.Clone(req.Context())
@@ -287,8 +288,8 @@ func (s *httpProxyServer) handleHTTP(c net.Conn, req *http.Request, br *bufio.Re
 		}
 		return
 	}
+	tr := bufio.NewReader(target.raw())
 	if upgrade {
-		tr := bufio.NewReader(target.raw())
 		resp, rerr := http.ReadResponse(tr, out)
 		if rerr != nil {
 			if s.node != nil {
@@ -304,10 +305,23 @@ func (s *httpProxyServer) handleHTTP(c net.Conn, req *http.Request, br *bufio.Re
 		if err := resp.Write(c); err != nil {
 			return
 		}
+		_ = target.raw().SetReadDeadline(time.Time{})
 		pipeBoth(&bufferedConn{Conn: c, r: br}, &bufferedConn{Conn: target.raw(), r: tr})
 		return
 	}
-	_, _ = io.Copy(c, target.raw())
+	resp, rerr := http.ReadResponse(tr, out)
+	if rerr != nil {
+		if s.node != nil {
+			s.node.logf("http proxy: response %s:%s failed: %v", host, port, rerr)
+		}
+		return
+	}
+	defer resp.Body.Close()
+	_ = target.raw().SetReadDeadline(time.Time{})
+	if err := resp.Write(c); err != nil {
+		return
+	}
+	_, _ = io.Copy(c, resp.Body)
 }
 
 // dialTarget resolves MagicDNS peers and split-DNS names through the node
