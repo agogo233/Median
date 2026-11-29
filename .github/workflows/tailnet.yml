@@ -32,11 +32,6 @@ on:
         required: true
         default: true
         type: boolean
-      build_release:
-        description: Build the arm64 release candidate
-        required: true
-        default: true
-        type: boolean
       loopback_e2e:
         description: Run the headscale loopback end-to-end matrix
         required: false
@@ -147,9 +142,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Validate inputs
-        if: ${{ github.event_name == 'workflow_dispatch' && (!inputs.build_debug && !inputs.build_release || inputs.run_instrumentation && !inputs.build_debug) }}
+        if: ${{ github.event_name == 'workflow_dispatch' && !inputs.build_debug }}
         run: |
-          echo 'Set build_debug=true for at least one candidate, and for run_instrumentation.' >&2
+          echo 'Set build_debug=true for the debug candidate and for run_instrumentation.' >&2
           exit 1
       - uses: actions/setup-java@v4
         with:
@@ -168,14 +163,12 @@ jobs:
           sdkmanager 'platforms;android-36' 'build-tools;35.0.0' 'ndk;28.0.13004108'
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.0.13004108" >> "$GITHUB_ENV"
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-      - name: Build AARs
+      - name: Build debug AAR
         working-directory: tailnet/tsnet-android
         env:
           BUILD_DEBUG: ${{ github.event_name != 'workflow_dispatch' || inputs.build_debug }}
-          BUILD_RELEASE: ${{ github.event_name != 'workflow_dispatch' || inputs.build_release }}
         run: |
           if [ "$BUILD_DEBUG" = "true" ]; then make aar-debug; fi
-          if [ "$BUILD_RELEASE" = "true" ]; then make aar-release; fi
       - name: Upload AARs
         uses: actions/upload-artifact@v4
         with:
@@ -217,35 +210,34 @@ jobs:
           ./gradlew --no-daemon :app:assembleDebug \
             -PmedianTailnet=true \
             -PmedianTailnetAar=tailnet/tsnet-android/out/tsnetbridge-debug.aar
-      - name: Assemble release candidate
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_release }}
-        run: |
-          ./gradlew --no-daemon :app:assembleRelease \
-            -PmedianTailnet=true \
-            -PmedianTailnetAar=tailnet/tsnet-android/out/tsnetbridge-release.aar
       - name: Collect candidates
         run: |
           mkdir -p candidate
-          if [ -f app/build/outputs/apk/debug/app-debug.apk ]; then
-            cp app/build/outputs/apk/debug/app-debug.apk candidate/median-tailnet-debug.apk
-          fi
-          if [ -f app/build/outputs/apk/release/app-release-unsigned.apk ]; then
-            cp app/build/outputs/apk/release/app-release-unsigned.apk candidate/median-tailnet-release-unsigned.apk
-          elif [ -f app/build/outputs/apk/release/app-release.apk ]; then
-            cp app/build/outputs/apk/release/app-release.apk candidate/median-tailnet-release.apk
-          fi
+          cp app/build/outputs/apk/debug/app-debug.apk candidate/median-tailnet-debug.apk
           sha256sum candidate/* | tee candidate/SHA256SUMS.txt
       - name: Verify packaged artifacts
         run: |
           set -euo pipefail
+          apksigner="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          aapt="$ANDROID_HOME/build-tools/35.0.0/aapt"
+          if [ ! -x "$aapt" ]; then aapt="$ANDROID_HOME/build-tools/35.0.0/aapt2"; fi
           for apk in candidate/*.apk; do
             [ -e "$apk" ] || continue
             echo "checking $apk"
-            so=$(unzip -Z1 "$apk" | grep -E '^lib/arm64-v8a/libgojni\.so$' | awk 'NR == 1 {print}')
-            test -n "$so" || { echo "missing arm64 libgojni.so in $apk"; exit 1; }
-            elf=$(unzip -p "$apk" "$so" | file -)
-            printf '%s\n' "$elf" | grep -F 'ELF 64-bit' >/dev/null || { echo "not an ELF: $elf"; exit 1; }
-            printf '%s\n' "$elf" | grep -F 'ARM aarch64' >/dev/null || { echo "not arm64: $elf"; exit 1; }
+            unzip -t "$apk" >/dev/null
+            "$apksigner" verify "$apk"
+            badging=$("$aapt" dump badging "$apk")
+            printf '%s\n' "$badging" | grep -F "package: name='com.xinyv.median.compat.debug'" >/dev/null
+            for abi in arm64-v8a x86_64; do
+              so=$(unzip -Z1 "$apk" | grep -E "^lib/${abi}/libgojni\\.so$" | awk 'NR == 1 {print}') || so=
+              test -n "$so" || { echo "missing ${abi} libgojni.so in $apk"; exit 1; }
+              elf=$(unzip -p "$apk" "$so" | file -)
+              printf '%s\n' "$elf" | grep -F 'ELF 64-bit' >/dev/null || { echo "not an ELF: $elf"; exit 1; }
+              case "$abi" in
+                arm64-v8a) printf '%s\n' "$elf" | grep -F 'ARM aarch64' >/dev/null || { echo "not arm64: $elf"; exit 1; } ;;
+                x86_64) printf '%s\n' "$elf" | grep -F 'x86-64' >/dev/null || { echo "not x86-64: $elf"; exit 1; } ;;
+              esac
+            done
             found_dex=0
             for dex in $(unzip -Z1 "$apk" | grep -E '^classes.*\.dex$'); do
               found_dex=1
@@ -261,7 +253,10 @@ jobs:
             [ -e "$aar" ] || continue
             echo "checking $aar"
             unzip -l "$aar" | grep -F 'classes.jar' >/dev/null
-            unzip -l "$aar" | grep -E 'jni/.*/libgojni.so' >/dev/null
+            unzip -l "$aar" | grep -E 'jni/arm64-v8a/libgojni\.so' >/dev/null
+            case "$aar" in
+              *-debug.aar) unzip -l "$aar" | grep -E 'jni/x86_64/libgojni\.so' >/dev/null ;;
+            esac
           done
       - name: Upload candidates
         uses: actions/upload-artifact@v4

@@ -10,12 +10,12 @@ make -C tailnet/tsnet-android aar-release
 make -C tailnet/tsnet-android aar-debug
 ```
 
-输出：
+本地输出：
 
 - `tailnet/tsnet-android/out/tsnetbridge-release.aar`：release，arm64
 - `tailnet/tsnet-android/out/tsnetbridge-debug.aar`：debug，arm64 + amd64
 
-安装库不入库，由 CI 作为 artifact 上传。
+安装库不入库；CI 当前只构建并上传 debug AAR，release 候选暂不产出。
 
 ## 构建 Tailnet 版 APK
 
@@ -26,6 +26,16 @@ make -C tailnet/tsnet-android aar-debug
 ```
 
 默认构建不传这两个参数。
+
+## 安装 CI 候选
+
+CI 产物 `median-tailnet-candidate` 中的 `median-tailnet-debug.apk` 可直接侧载：
+
+```bash
+adb install -r median-tailnet-debug.apk
+```
+
+包名为 `com.xinyv.median.compat.debug`，可覆盖同包名的旧候选；release 候选暂不提供。
 
 ## 当前桥接能力
 
@@ -43,8 +53,8 @@ make -C tailnet/tsnet-android aar-debug
 ## 边界
 
 - 默认版：不加载 Tailnet 源码、不依赖 AAR、不改变现有体积限制。
-- Tailnet 版：仅 arm64 release；debug 支持 arm64 + amd64。
-- Tailnet 版只作为手动 CI 产物，不进入 GitHub Release。
+- Tailnet 版 CI 候选：debug 支持 arm64 + amd64，且已校验签名、包名与双 ABI，可安装；release 候选暂不产出。
+- Tailnet 版候选随 push CI 产出，仅 debug 可安装，不进入 GitHub Release。
 - 源码来源、许可证和排除项见 [`PROVENANCE.md`](PROVENANCE.md)。
 - 实施前门禁见 [`PHASE0_VERIFICATION.md`](PHASE0_VERIFICATION.md)。
 - 页面来源判定：MagicDNS 单标签名和已配置的 split-DNS/子网规则视为内网页面，但不含 `0.0.0.0/0`、`::/0` 默认全流量；`*.ts.net` 可能与公共 Funnel 重叠，因此不作为内网页面，用户脚本/下载不会因此获得内网访问。
