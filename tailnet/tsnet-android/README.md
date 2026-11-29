@@ -51,7 +51,7 @@ ListRoutes()                // JSON: primary 共享子网 CIDR 字符串数组
 - **瞬时故障不杀服务**：SOCKS/HTTP/转发的 accept 循环对瞬时错误 100ms→1s 指数退避；握手阶段 30s 截止（防卡死客户端钉住协程）。
 - **panic 兜底**：所有 JNI 可达入口与 accept/处理协程均 recover，把崩溃降级为日志+错误，避免进程级崩溃。
 - **keyless 网页批准**：AuthKey 留空时从节点日志中钓出批准 URL（`loginUrl()`），首次注册给 15 分钟等待窗口；成功后写持久标记，后续启动回到 60s 短窗口。临时节点（`setEphemeral`）离线即注销，勿与 keyless 组合。
-- **明文控制面门**（Kotlin 参考实现，Median 生产路径未接入）：`TsnetSecurity.isInsecureControlUrl()` 对 http:// 公网控制面返回 true，接入方应弹确认；回环/内网/tailnet CGNAT 豁免。
+- **明文控制面门**：Median 生产由 Java 层 `TailnetSettings.isInsecureControlUrl`（与 Kotlin 参考实现 `TsnetSecurity.isInsecureControlUrl()` 同语义，Kotlin 版未打包）承担，保存控制面前弹确认；http:// 公网控制面返回 true，回环/内网/tailnet CGNAT 豁免。
 - **fail-closed 代理选择**（Kotlin 参考实现，Median 生产由 Java 层 `shouldProxyHost`/`failProxy` 承担）：`TsnetFailClosedProxySelector` 在代理端口未就绪时把流量送进必死端口（127.0.0.1:1），而不是让客户端回退明文直连。
 
 ## 体积与性能基线（本机实测）
