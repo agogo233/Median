@@ -24,6 +24,12 @@ jobs:
         run: chmod +x gradlew tools/*.sh build.sh
       - name: Verify tag and app version
         run: ./tools/verify_release_tag.sh "$GITHUB_REF_NAME"
+      - name: Install static check dependency
+        run: sudo apt-get update && sudo apt-get install -y ripgrep
+      - name: Static security checks
+        run: ./tools/static_checks.sh
+      - name: Lint and unit tests
+        run: ./gradlew --no-daemon lintDebug testDebugUnitTest
       - name: Restore signing key
         env:
           KEYSTORE_B64: ${{ secrets.MEDIAN_KEYSTORE_BASE64 }}

@@ -30,15 +30,17 @@ jobs:
         run: ./tools/static_checks.sh
       - name: Lint, tests and build
         run: ./gradlew --no-daemon clean lintDebug testDebugUnitTest assembleDebug bundleRelease
-      - name: Checksums
-        run: sha256sum app/build/outputs/apk/debug/app-debug.apk app/build/outputs/bundle/release/app-release.aab | tee SHA256SUMS.txt
+      - name: Collect artifacts
+        run: |
+          set -euo pipefail
+          mkdir -p ci/test-results
+          cp app/build/outputs/apk/debug/app-debug.apk ci/median-ci-debug.apk
+          cp app/build/outputs/bundle/release/app-release.aab ci/median-ci-release.aab
+          cp app/build/reports/lint-results-debug.html ci/lint-results-debug.html
+          cp -r app/build/test-results/testDebugUnitTest/. ci/test-results/
+          sha256sum ci/median-ci-debug.apk ci/median-ci-release.aab | tee ci/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
           name: median-ci-${{ github.sha }}
           if-no-files-found: error
-          path: |
-            app/build/outputs/apk/debug/app-debug.apk
-            app/build/outputs/bundle/release/app-release.aab
-            app/build/reports/lint-results-debug.html
-            app/build/test-results/testDebugUnitTest/
-            SHA256SUMS.txt
+          path: ci/

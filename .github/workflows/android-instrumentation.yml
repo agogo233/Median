@@ -29,18 +29,87 @@ jobs:
           AVDMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
           yes | "$SDKMANAGER" --licenses >/dev/null || true
           "$SDKMANAGER" 'platforms;android-36' 'build-tools;36.0.0' 'platform-tools' 'emulator' 'system-images;android-35;google_apis;x86_64'
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
           echo no | "$AVDMANAGER" create avd --force --name median-ci --package 'system-images;android-35;google_apis;x86_64'
       - name: Start emulator
         run: |
+          set -euo pipefail
           sudo chmod 666 /dev/kvm || true
-          nohup emulator -avd median-ci -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot > "$RUNNER_TEMP/emulator.log" 2>&1 &
-          timeout 300 adb wait-for-device
-          timeout 240 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = "1" ]; do sleep 2; done'
+          emulator_pid=
+          for attempt in 1 2; do
+            if [ -n "$emulator_pid" ]; then
+              kill "$emulator_pid" >/dev/null 2>&1 || true
+              wait "$emulator_pid" >/dev/null 2>&1 || true
+              sleep 2
+            fi
+            adb emu kill >/dev/null 2>&1 || true
+            nohup "$ANDROID_HOME/emulator/emulator" -avd median-ci -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot >> "$RUNNER_TEMP/emulator.log" 2>&1 &
+            emulator_pid=$!
+            if timeout 600 adb wait-for-device && \
+               timeout 600 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = "1" ]; do sleep 2; done'; then
+              break
+            fi
+            if [ "$attempt" = 2 ]; then
+              echo "emulator failed to boot" >&2
+              exit 1
+            fi
+          done
           adb shell settings put global window_animation_scale 0
           adb shell settings put global transition_animation_scale 0
           adb shell settings put global animator_duration_scale 0
       - name: Run connected tests
-        run: ./gradlew --no-daemon connectedDebugAndroidTest
+        run: |
+          set -euo pipefail
+          app_apk=app/build/outputs/apk/debug/app-debug.apk
+          test_apk=app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          result="$RUNNER_TEMP/instrumentation.txt"
+          ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
+          for attempt in 1 2; do
+            adb install -r -t "$app_apk"
+            adb install -r -t "$test_apk"
+            set +e
+            timeout 600 adb shell am instrument -w -r \
+              com.xinyv.median.compat.debug.test/androidx.test.runner.AndroidJUnitRunner | tee "$result"
+            set -e
+            passed=$(grep -c 'INSTRUMENTATION_STATUS_CODE: 0' "$result") || passed=0
+            failed=$(grep -cE 'INSTRUMENTATION_STATUS_CODE: -(1|2)' "$result") || failed=0
+            finished=$(grep -c 'INSTRUMENTATION_CODE: -1' "$result") || finished=0
+            echo "instrumentation attempt $attempt: passed=$passed failed=$failed finished=$finished" >&2
+            if [ "$finished" -gt 0 ] && [ "$passed" -gt 0 ] && [ "$failed" -eq 0 ]; then
+              break
+            fi
+            if [ "$passed" -gt 0 ] || [ "$failed" -gt 0 ]; then
+              echo "instrumentation tests failed" >&2
+              exit 1
+            fi
+            echo "instrumentation produced no test results (attempt $attempt)" >&2
+            if [ "$attempt" = 2 ]; then
+              exit 1
+            fi
+            adb emu kill >/dev/null 2>&1 || true
+            for i in $(seq 1 30); do
+              if ! adb devices | grep -F 'emulator-' >/dev/null 2>&1; then break; fi
+              sleep 1
+            done
+            nohup "$ANDROID_HOME/emulator/emulator" -avd median-ci -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot >> "$RUNNER_TEMP/emulator.log" 2>&1 &
+            if ! timeout 600 adb wait-for-device || ! timeout 600 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = "1" ]; do sleep 2; done'; then
+              echo "emulator restart failed" >&2
+              exit 1
+            fi
+            adb shell settings put global window_animation_scale 0
+            adb shell settings put global transition_animation_scale 0
+            adb shell settings put global animator_duration_scale 0
+          done
+      - name: Show emulator log on failure
+        if: failure()
+        run: cat "$RUNNER_TEMP/emulator.log" || true
+      - name: Show instrumentation test report on failure
+        if: failure()
+        run: |
+          cat "$RUNNER_TEMP/instrumentation.txt" 2>/dev/null || true
+          adb logcat -d -t 2000 | grep -iE 'instrument|TestRunner|FATAL|MainActivitySecuritySmokeTest|Exception|AssertionError' || true
       - name: Upload reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -48,6 +117,5 @@ jobs:
           name: median-instrumentation-${{ github.run_id }}
           if-no-files-found: warn
           path: |
-            app/build/reports/androidTests/connected/
-            app/build/outputs/androidTest-results/connected/
+            ${{ runner.temp }}/instrumentation.txt
             ${{ runner.temp }}/emulator.log

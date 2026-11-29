@@ -136,6 +136,16 @@ jobs:
         run: |
           set -euo pipefail
           ./loopback full "$PREAUTHKEY" http://127.0.0.1:8080 node-a | tee loopback-result.txt
+      - name: Redact preauth key from loopback logs
+        if: always()
+        run: |
+          set -euo pipefail
+          key="${PREAUTHKEY:-}"
+          [ -n "$key" ] || exit 0
+          esc=$(printf '%s' "$key" | sed 's/[&/\]/\\&/g')
+          for f in headscale.log peer.log tailnet/tsnet-android/tests/loopback/loopback-result.txt; do
+            if [ -f "$f" ]; then sed -i "s/$esc/[REDACTED]/g" "$f"; fi
+          done
       - name: Upload loopback logs
         if: always()
         uses: actions/upload-artifact@v4
