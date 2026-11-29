@@ -339,21 +339,28 @@ jobs:
       - name: Run Tailnet proxy policy tests
         run: |
           set -euo pipefail
-          report_dir=app/build/outputs/androidTest-results/connected
+          app_apk=app/build/outputs/apk/debug/app-debug.apk
+          test_apk=app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          result="$RUNNER_TEMP/instrumentation.txt"
+          ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest \
+            -PmedianTailnet=true \
+            -PmedianTailnetAar=tailnet/tsnet-android/out/tsnetbridge-debug.aar
           for attempt in 1 2; do
+            adb install -r -t "$app_apk"
+            adb install -r -t "$test_apk"
             set +e
-            ./gradlew --no-daemon connectedDebugAndroidTest \
-              -PmedianTailnet=true \
-              -PmedianTailnetAar=tailnet/tsnet-android/out/tsnetbridge-debug.aar \
-              --info
-            status=$?
+            timeout 600 adb shell am instrument -w -r \
+              com.xinyv.median.compat.debug.test/androidx.test.runner.AndroidJUnitRunner | tee "$result"
             set -e
-            tests=$(find "$report_dir" -name '*.xml' -type f -print0 2>/dev/null | xargs -0 -r grep -h -o 'tests="[0-9]*"' | awk -F'"' '{s+=$2} END {print s+0}') || tests=0
-            if [ "$status" -eq 0 ] && [ "$tests" -gt 0 ]; then
+            passed=$(grep -c 'INSTRUMENTATION_STATUS_CODE: 0' "$result") || passed=0
+            failed=$(grep -cE 'INSTRUMENTATION_STATUS_CODE: -(1|2)' "$result") || failed=0
+            finished=$(grep -c 'INSTRUMENTATION_CODE: -1' "$result") || finished=0
+            echo "instrumentation attempt $attempt: passed=$passed failed=$failed finished=$finished" >&2
+            if [ "$finished" -gt 0 ] && [ "$passed" -gt 0 ] && [ "$failed" -eq 0 ]; then
               break
             fi
-            if [ "$tests" -gt 0 ]; then
-              echo "instrumentation tests failed with $tests results" >&2
+            if [ "$passed" -gt 0 ] || [ "$failed" -gt 0 ]; then
+              echo "instrumentation tests failed" >&2
               exit 1
             fi
             echo "instrumentation produced no test results (attempt $attempt)" >&2
@@ -376,12 +383,12 @@ jobs:
           done
       - name: Show emulator log on failure
         if: failure()
-        run: cat "$RUNNER_TEMP/emulator.log"
+        run: cat "$RUNNER_TEMP/emulator.log" || true
       - name: Show instrumentation test report on failure
         if: failure()
         run: |
-          find app/build/outputs/androidTest-results/connected -name '*.xml' -type f -print0 | xargs -0 -r cat
-          adb logcat -d -t 2000 | grep -iE 'instrument|TestRunner|FATAL|TailnetProxyPolicyTest' || true
+          cat "$RUNNER_TEMP/instrumentation.txt" 2>/dev/null || true
+          adb logcat -d -t 2000 | grep -iE 'instrument|TestRunner|FATAL|TailnetProxyPolicyTest|Exception|AssertionError' || true
       - name: Upload reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -389,6 +396,5 @@ jobs:
           name: median-tailnet-instrumentation-${{ github.run_id }}
           if-no-files-found: warn
           path: |
-            app/build/reports/androidTests/connected/
-            app/build/outputs/androidTest-results/connected/
+            ${{ runner.temp }}/instrumentation.txt
             ${{ runner.temp }}/emulator.log
