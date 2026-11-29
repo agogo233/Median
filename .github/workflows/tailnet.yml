@@ -142,6 +142,9 @@ jobs:
           set -euo pipefail
           key="${PREAUTHKEY:-}"
           [ -n "$key" ] || exit 0
+          if [ -f headscale.pid ]; then kill "$(cat headscale.pid)" >/dev/null 2>&1 || true; fi
+          pkill -f 'loopback/peer/peer' >/dev/null 2>&1 || true
+          sleep 1
           esc=$(printf '%s' "$key" | sed 's/[&/\]/\\&/g')
           for f in headscale.log peer.log tailnet/tsnet-android/tests/loopback/loopback-result.txt; do
             if [ -f "$f" ]; then sed -i "s/$esc/[REDACTED]/g" "$f"; fi
@@ -331,9 +334,13 @@ jobs:
               wait "$emulator_pid" >/dev/null 2>&1 || true
               sleep 2
             fi
-            adb emu kill >/dev/null 2>&1 || true
-            nohup "$ANDROID_HOME/emulator/emulator" -avd median-ci -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot >> "$RUNNER_TEMP/emulator.log" 2>&1 &
-            emulator_pid=$!
+             adb emu kill >/dev/null 2>&1 || true
+             for i in $(seq 1 30); do
+               if ! adb devices | grep -F 'emulator-' >/dev/null 2>&1; then break; fi
+               sleep 1
+             done
+             nohup "$ANDROID_HOME/emulator/emulator" -avd median-ci -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot >> "$RUNNER_TEMP/emulator.log" 2>&1 &
+             emulator_pid=$!
             if timeout 600 adb wait-for-device && \
                timeout 600 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = "1" ]; do sleep 2; done'; then
               break
