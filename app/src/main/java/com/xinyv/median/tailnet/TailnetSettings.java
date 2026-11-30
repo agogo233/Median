@@ -39,20 +39,21 @@ public final class TailnetSettings {
         }
         return new TailnetSettings(
                 hostname,
-                prefs.getString("auth_key", ""),
+                TailnetKeyStore.loadAuthKey(prefs),
                 prefs.getString("control_url", ""),
                 prefs.getBoolean("accept_routes", true),
                 prefs.getString("exit_node", DEFAULT_EXIT_NODE));
     }
 
     public static void save(Context context, TailnetSettings settings) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        prefs.edit()
                 .putString("hostname", settings.hostname)
-                .putString("auth_key", settings.authKey)
                 .putString("control_url", settings.controlUrl)
                 .putBoolean("accept_routes", settings.acceptRoutes)
                 .putString("exit_node", settings.exitNode)
                 .apply();
+        TailnetKeyStore.saveAuthKey(prefs, settings.authKey);
     }
 
     public TailnetSettings withConnection(String hostname, String authKey, String controlUrl) {
