@@ -145,9 +145,11 @@ func (s *socksServer) serve() {
 
 func (s *socksServer) handle(c net.Conn) {
 	defer c.Close()
-	// Cap the handshake phase; a stuck client must not pin this goroutine.
-	_ = c.SetReadDeadline(time.Now().Add(socksHandshakeTimeout))
-	br := bufio.NewReader(c)
+	// Wrap once at the entry point: handshake reads are capped by the
+	// handshake timeout, writes get the write deadline, and the forwarding
+	// phase widens the idle window to the proxy idle timeout.
+	cd := newDeadlineConn(c, proxyWriteTimeout, socksHandshakeTimeout)
+	br := bufio.NewReader(cd)
 	// greeting
 	hdr := make([]byte, 2)
 	if _, err := io.ReadFull(br, hdr); err != nil {
@@ -163,10 +165,10 @@ func (s *socksServer) handle(c net.Conn) {
 	wantAuth := s.username != ""
 	method := negotiateMethod(methods, wantAuth)
 	if method == 0xFF {
-		c.Write([]byte{5, 0xFF})
+		cd.Write([]byte{5, 0xFF})
 		return
 	}
-	if _, err := c.Write([]byte{5, method}); err != nil {
+	if _, err := cd.Write([]byte{5, method}); err != nil {
 		return
 	}
 	if method == 2 {
@@ -201,10 +203,10 @@ func (s *socksServer) handle(c net.Conn) {
 			if s.node != nil {
 				s.node.logf("socks5: auth rejected for a configured user")
 			}
-			c.Write([]byte{1, 1})
+			cd.Write([]byte{1, 1})
 			return
 		}
-		c.Write([]byte{1, 0})
+		cd.Write([]byte{1, 0})
 	}
 	// request
 	req := make([]byte, 4)
@@ -212,7 +214,7 @@ func (s *socksServer) handle(c net.Conn) {
 		return
 	}
 	if req[0] != 5 || req[1] != 1 { // only CONNECT
-		c.Write([]byte{5, 7, 0, 1, 0, 0, 0, 0, 0, 0})
+		cd.Write([]byte{5, 7, 0, 1, 0, 0, 0, 0, 0, 0})
 		return
 	}
 	var host string
@@ -240,7 +242,7 @@ func (s *socksServer) handle(c net.Conn) {
 		}
 		host = net.IP(b).String()
 	default:
-		c.Write([]byte{5, 8, 0, 1, 0, 0, 0, 0, 0, 0})
+		cd.Write([]byte{5, 8, 0, 1, 0, 0, 0, 0, 0, 0})
 		return
 	}
 	pb := make([]byte, 2)
@@ -248,8 +250,9 @@ func (s *socksServer) handle(c net.Conn) {
 		return
 	}
 	port := int(binary.BigEndian.Uint16(pb))
-	// Handshake done: lift the cap before the (long) tailnet dial and pipe.
-	_ = c.SetReadDeadline(time.Time{})
+	// Handshake done: widen the idle window from the handshake cap to the
+	// forwarding idle timeout before the (long) tailnet dial and pipe.
+	cd.idle = proxyIdleTimeout
 
 	// The tsnet netstack may not resolve MagicDNS short names on its own
 	// dial path; resolve through the node (peers + split DNS) first.
@@ -258,7 +261,7 @@ func (s *socksServer) handle(c net.Conn) {
 		if s.node != nil {
 			s.node.logf("socks5: resolve %s failed: %v", host, rerr)
 		}
-		c.Write([]byte{5, 4, 0, 1, 0, 0, 0, 0, 0, 0}) // host unreachable
+		cd.Write([]byte{5, 4, 0, 1, 0, 0, 0, 0, 0, 0}) // host unreachable
 		return
 	}
 	host = resolved
@@ -267,15 +270,15 @@ func (s *socksServer) handle(c net.Conn) {
 		if s.node != nil {
 			s.node.logf("socks5: dial %s:%d failed: %v", host, port, err)
 		}
-		c.Write([]byte{5, 5, 0, 1, 0, 0, 0, 0, 0, 0}) // connection refused
+		cd.Write([]byte{5, 5, 0, 1, 0, 0, 0, 0, 0, 0}) // connection refused
 		return
 	}
 	defer target.Close()
 	ok := []byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0}
-	if _, err := c.Write(ok); err != nil {
+	if _, err := cd.Write(ok); err != nil {
 		return
 	}
-	pipeBoth(&bufferedConn{Conn: c, r: br}, target.raw())
+	pipeBoth(&bufferedConn{Conn: cd, r: br}, newDeadlineConn(target.raw(), proxyWriteTimeout, proxyIdleTimeout))
 }
 
 // bufferedConn lets the tunnel consume bytes already buffered by bufio during

@@ -208,27 +208,33 @@ func (s *httpProxyServer) handle(c net.Conn) {
 	}
 	defer s.untrack(c)
 	defer c.Close()
-	_ = c.SetReadDeadline(time.Now().Add(httpHandshakeTimeout))
-	br := bufio.NewReader(c)
+	// Wrap once at the entry point so every phase (request read, CONNECT
+	// tunnel, upgrade tunnel, one-shot forwarding) gets per-operation
+	// deadlines; the idle window starts at the handshake cap and is widened
+	// to the forwarding idle timeout once the tunnel is established.
+	cd := newDeadlineConn(c, proxyWriteTimeout, httpHandshakeTimeout)
+	br := bufio.NewReader(cd)
 	req, err := http.ReadRequest(br)
 	if err != nil {
 		return
 	}
 	defer req.Body.Close()
 	if req.Method == http.MethodConnect {
-		s.handleConnect(c, req, br)
+		s.handleConnect(cd, req, br)
 		return
 	}
-	s.handleHTTP(c, req, br)
+	s.handleHTTP(cd, req, br)
 }
 
-func (s *httpProxyServer) handleConnect(c net.Conn, req *http.Request, br *bufio.Reader) {
+func (s *httpProxyServer) handleConnect(c *deadlineConn, req *http.Request, br *bufio.Reader) {
 	host, port, err := splitTarget(req.Host, "443")
 	if err != nil {
 		writeProxyStatus(c, http.StatusBadRequest)
 		return
 	}
-	_ = c.SetReadDeadline(time.Time{})
+	// Widen the idle window from the handshake cap to the forwarding idle
+	// timeout before dialing; the wrapper applies it on every tunnel read.
+	c.idle = proxyIdleTimeout
 	target, err := s.dialTarget(host, port)
 	if err != nil {
 		s.logDialError("CONNECT", host, port, err)
@@ -239,7 +245,7 @@ func (s *httpProxyServer) handleConnect(c net.Conn, req *http.Request, br *bufio
 	if _, err := io.WriteString(c, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
 		return
 	}
-	pipeBoth(&bufferedConn{Conn: c, r: br}, target.raw())
+	pipeBoth(&bufferedConn{Conn: c, r: br}, newDeadlineConn(target.raw(), proxyWriteTimeout, proxyIdleTimeout))
 }
 
 // handleHTTP forwards absolute-form plain HTTP requests (WebView uses these
@@ -247,13 +253,12 @@ func (s *httpProxyServer) handleConnect(c net.Conn, req *http.Request, br *bufio
 // https://. The upstream request is forced to Connection: close so a
 // keep-alive origin cannot leave the one-shot proxy handler blocked after the
 // response body has been delivered; WebSocket upgrades keep the tunnel open.
-func (s *httpProxyServer) handleHTTP(c net.Conn, req *http.Request, br *bufio.Reader) {
+func (s *httpProxyServer) handleHTTP(c *deadlineConn, req *http.Request, br *bufio.Reader) {
 	host, port, err := httpTarget(req)
 	if err != nil {
 		writeProxyStatus(c, http.StatusBadRequest)
 		return
 	}
-	_ = c.SetReadDeadline(time.Time{})
 	target, err := s.dialTarget(host, port)
 	if err != nil {
 		s.logDialError(req.Method, host, port, err)
@@ -261,7 +266,9 @@ func (s *httpProxyServer) handleHTTP(c net.Conn, req *http.Request, br *bufio.Re
 		return
 	}
 	defer target.Close()
-	_ = target.raw().SetReadDeadline(time.Now().Add(httpHandshakeTimeout))
+	// The response header read keeps the handshake-phase cap; the body and
+	// upgrade phases widen the idle window to the forwarding timeout.
+	td := newDeadlineConn(target.raw(), proxyWriteTimeout, httpHandshakeTimeout)
 
 	upgrade := strings.TrimSpace(req.Header.Get("Upgrade")) != ""
 	out := req.Clone(req.Context())
@@ -282,13 +289,13 @@ func (s *httpProxyServer) handleHTTP(c net.Conn, req *http.Request, br *bufio.Re
 		out.Close = true
 		out.Header.Del("Connection")
 	}
-	if err := out.Write(target.raw()); err != nil {
+	if err := out.Write(td); err != nil {
 		if s.node != nil {
 			s.node.logf("http proxy: write %s:%s failed: %v", host, port, err)
 		}
 		return
 	}
-	tr := bufio.NewReader(target.raw())
+	tr := bufio.NewReader(td)
 	if upgrade {
 		resp, rerr := http.ReadResponse(tr, out)
 		if rerr != nil {
@@ -305,8 +312,9 @@ func (s *httpProxyServer) handleHTTP(c net.Conn, req *http.Request, br *bufio.Re
 		if err := resp.Write(c); err != nil {
 			return
 		}
-		_ = target.raw().SetReadDeadline(time.Time{})
-		pipeBoth(&bufferedConn{Conn: c, r: br}, &bufferedConn{Conn: target.raw(), r: tr})
+		td.idle = proxyIdleTimeout
+		c.idle = proxyIdleTimeout
+		pipeBoth(&bufferedConn{Conn: c, r: br}, &bufferedConn{Conn: td, r: tr})
 		return
 	}
 	resp, rerr := http.ReadResponse(tr, out)
@@ -317,7 +325,7 @@ func (s *httpProxyServer) handleHTTP(c net.Conn, req *http.Request, br *bufio.Re
 		return
 	}
 	defer resp.Body.Close()
-	_ = target.raw().SetReadDeadline(time.Time{})
+	td.idle = proxyIdleTimeout
 	if err := resp.Write(c); err != nil {
 		return
 	}
