@@ -25,6 +25,7 @@ on:
       - 'tools/static_checks.sh'
       - 'tools/tests/**'
       - '.github/workflows/tailnet.yml'
+      - '.github/workflows/tailnet-loopback.yml'
   workflow_dispatch:
     inputs:
       build_debug:
@@ -78,87 +79,9 @@ jobs:
 
   loopback-e2e:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.loopback_e2e }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: tailnet/tsnet-android/go/go.mod
-          cache: true
-          cache-dependency-path: tailnet/tsnet-android/go/go.sum
-      - name: Install headscale
-        env:
-          HEADSCALE_VERSION: ${{ inputs.headscale_version || 'v0.26.1' }}
-        run: |
-          set -euo pipefail
-          for attempt in 1 2 3; do
-            if go install "github.com/juanfont/headscale/cmd/headscale@${HEADSCALE_VERSION}"; then
-              break
-            fi
-            if [ "$attempt" = 3 ]; then exit 1; fi
-            sleep 5
-          done
-          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-      - name: Build loopback fixtures
-        working-directory: tailnet/tsnet-android/tests/loopback
-        run: |
-          set -euo pipefail
-          go build -o loopback .
-          (cd peer && go build -o ../peer/peer .)
-      - name: Start headscale control plane
-        run: |
-          set -euo pipefail
-          config=tailnet/tsnet-android/tests/loopback/headscale.yaml
-          headscale serve -c "$config" > headscale.log 2>&1 &
-          echo "$!" > headscale.pid
-          ready=0
-          for i in $(seq 1 30); do
-            if headscale users list -c "$config" >/dev/null 2>&1; then ready=1; break; fi
-            sleep 2
-          done
-          test "$ready" = 1 || { echo 'headscale did not become ready' >&2; exit 1; }
-          headscale users create -c "$config" tester
-          key=$(headscale preauthkeys create -c "$config" --user 1 --reusable --expiration 24h | awk 'NR == 1 {print $1}')
-          test -n "$key"
-          echo "::add-mask::$key"
-          echo "PREAUTHKEY=$key" >> "$GITHUB_ENV"
-      - name: Start peer echo
-        run: |
-          set -euo pipefail
-          tailnet/tsnet-android/tests/loopback/peer/peer "$PREAUTHKEY" http://127.0.0.1:8080 > peer.log 2>&1 &
-          sleep 2
-      - name: Run full loopback matrix
-        working-directory: tailnet/tsnet-android/tests/loopback
-        env:
-          TS_TARGET_HOST: peer-echo
-          TS_TARGET_PORT: '8443'
-        run: |
-          set -euo pipefail
-          ./loopback full "$PREAUTHKEY" http://127.0.0.1:8080 node-a | tee loopback-result.txt
-      - name: Redact preauth key from loopback logs
-        if: always()
-        run: |
-          set -euo pipefail
-          key="${PREAUTHKEY:-}"
-          [ -n "$key" ] || exit 0
-          if [ -f headscale.pid ]; then kill "$(cat headscale.pid)" >/dev/null 2>&1 || true; fi
-          pkill -f 'loopback/peer/peer' >/dev/null 2>&1 || true
-          sleep 1
-          esc=$(printf '%s' "$key" | sed 's/[&/\]/\\&/g')
-          for f in headscale.log peer.log tailnet/tsnet-android/tests/loopback/loopback-result.txt; do
-            if [ -f "$f" ]; then sed -i "s/$esc/[REDACTED]/g" "$f"; fi
-          done
-      - name: Upload loopback logs
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: median-tailnet-loopback
-          if-no-files-found: warn
-          path: |
-            headscale.log
-            peer.log
-            tailnet/tsnet-android/tests/loopback/loopback-result.txt
+    uses: ./.github/workflows/tailnet-loopback.yml
+    with:
+      headscale_version: ${{ inputs.headscale_version || 'v0.26.1' }}
 
   aar:
     runs-on: ubuntu-latest

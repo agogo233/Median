@@ -2,6 +2,12 @@ name: Android instrumentation
 
 on:
   workflow_dispatch:
+    inputs:
+      headscale_version:
+        description: Pinned headscale version for loopback-e2e
+        required: false
+        default: v0.26.1
+        type: string
   schedule:
     - cron: '23 3 * * 1'
 
@@ -9,6 +15,27 @@ permissions:
   contents: read
 
 jobs:
+  check-tailnet:
+    runs-on: ubuntu-latest
+    outputs:
+      loopback_available: ${{ steps.check.outputs.available }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: check
+        run: |
+          if [ -f tailnet/tsnet-android/tests/loopback/main.go ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  loopback-e2e:
+    needs: check-tailnet
+    if: needs.check-tailnet.outputs.loopback_available == 'true'
+    uses: ./.github/workflows/tailnet-loopback.yml
+    with:
+      headscale_version: ${{ inputs.headscale_version || 'v0.26.1' }}
+
   emulator:
     runs-on: ubuntu-latest
     timeout-minutes: 60
