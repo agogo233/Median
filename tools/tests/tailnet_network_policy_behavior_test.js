@@ -82,6 +82,7 @@ public final class TailnetNetworkPolicyRegression {
   public String exitNodesJson(){return "[]";}public int proxyPort(){return proxyReady?43210:0;}public String proxyHost(){return proxyReady?"127.42.0.9":"";}
   public boolean shouldProxyHost(String host){return allTraffic||internal.contains(host);}
   public boolean isTailnetInternalHost(String host){return !host.equals("ts.net")&&!host.endsWith(".ts.net")&&internal.contains(host);}
+  public void onBackground(){}public void onForeground(){}
  }
  static Spec route(String url){Spec spec=new Spec();Queue<Spec> queue=routes.computeIfAbsent(url,key->new ArrayDeque<>());queue.add(spec);return spec;}
  static void reset(){routes.clear();opened.clear();proxies.clear();CookieManager.getInstance().reset();}
