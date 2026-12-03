@@ -81,7 +81,7 @@ final class NetworkSecurity {
     /** Opens a bounded GET request and follows redirects manually so every hop is revalidated. */
     static HttpURLConnection openGetFollowingRedirects(URL initial, boolean httpsOnly, int connectTimeout,
                                                        int readTimeout, Map<String, String> headers) throws Exception {
-        return openGetFollowingRedirects(initial, httpsOnly, false, connectTimeout, readTimeout, headers);
+        return openGetFollowingRedirects(initial, httpsOnly, false, connectTimeout, readTimeout, headers, null);
     }
 
     /** HTTPS fetch for subscriptions and executable script assets; rejects local/private targets at every hop. */
@@ -106,8 +106,8 @@ final class NetworkSecurity {
 
     /** Public HTTP(S) media fetch; credential headers are retained only on the original origin. */
     static HttpURLConnection openPublicGetFollowingRedirects(URL initial, int connectTimeout,
-                                                             int readTimeout, Map<String, String> headers) throws Exception {
-        return openGetFollowingRedirects(initial, false, true, connectTimeout, readTimeout, headers);
+                                                              int readTimeout, Map<String, String> headers) throws Exception {
+        return openGetFollowingRedirects(initial, false, true, connectTimeout, readTimeout, headers, null);
     }
 
     private static HttpURLConnection openGetFollowingRedirects(URL initial, boolean httpsOnly, boolean publicOnly,
