@@ -300,7 +300,7 @@
         </div>
         <label id="preauthRow" class="field" hidden style="margin-top:12px">
           <span>PreAuthKey</span>
-          <input id="preauthKey" type="password" placeholder="仅本次使用，默认不落盘">
+          <input id="preauthKey" type="password" placeholder="AES-GCM 加密落盘，重启后自动重连">
         </label>
         <div class="actions">
           <button id="connectBtn" class="primary">连接</button>
@@ -447,8 +447,8 @@
           <li>split DNS 自动识别；失败 fail-closed</li>
           <li>Exit node 全量公网，fail-closed</li>
           <li>普通 HTTP 视频；WebRTC 不支持</li>
-          <li>默认无 key 审批，PreAuthKey 可选</li>
-          <li>第二次打开免登录；key 不落盘</li>
+            <li>默认无 key 审批，PreAuthKey 可选</li>
+            <li>第二次打开免登录；AuthKey 加密落盘（Android Keystore）</li>
         </ul>
       </section>
     </aside>
@@ -666,11 +666,11 @@ function render() {
     : state.waiting
       ? '正在建立节点连接…'
       : state.connected
-        ? '节点身份已保存；第二次打开免登录。PreAuthKey 不落盘。'
+        ? '节点身份已保存；第二次打开免登录。AuthKey 已加密落盘。'
         : state.authMode === 'approval'
           ? '无 key 审批：Headscale 未启用 OIDC 时，管理员需要在 Headscale 侧批准注册。'
           : state.authMode === 'preauth'
-            ? 'PreAuthKey：适合无人值守；只本次使用，默认不保存。'
+            ? 'PreAuthKey：适合无人值守；AES-GCM 加密保存，重启后自动重连。'
             : 'OIDC：打开 Headscale 登录页，完成后自动上线。';
   $('loginHint').textContent = hint;
 

@@ -43,12 +43,12 @@ adb install -r median-tailnet-debug.apk
 - split DNS：`GetDNSConfig()` 返回稳定 JSON（后缀、搜索域、resolver），`QueryDNS()` 返回原始 DNS 响应。
 - 共享子网 CIDR：`ListRoutes()` 返回 primary subnet routes，Android 控制器把它们加入 WebView 反向 bypass。
 - exit node：`ListExitNodes()` 枚举可选节点，`SetExitNode(stableID)` 选择/清除。
-- HTTP 代理：`CONNECT` 用于 https，absolute-form 普通 HTTP 用于 http；解析走 tsnet DNS，不调用系统 DNS。
+- HTTP 代理：`CONNECT` 用于 https，absolute-form 普通 HTTP 用于 http；解析走 tsnet DNS，不调用系统 DNS。转发连接带写/空闲截止：单次写 60s、空闲 120s（隧道建立与响应头阶段收紧为 30s），防止对端停滞钉住转发协程。
 - 普通 HTTP 上游强制 `Connection: close`，避免 one-shot 代理被 keep-alive 卡住。
 - 本地代理监听随机 `127/8` 地址 + 随机端口，并限制并发连接数；这是降低被同机应用发现的加固，不是认证。Android 普通应用的 loopback 默认共享，能发现该端口的应用仍可使用代理。
 - Android 控制器：`TailnetController` 负责 tsnet 生命周期、配置持久化、本地 HTTP 代理，以及 `ProxyController` 反向 bypass；设置入口只在 `TAILNET_ENABLED` 构建中出现。
 - 应用内下载与用户脚本请求：对内部域名/CIDR/Tailnet 地址使用同一本地 HTTP 代理；代理未连接或未就绪时拒绝请求，不回退直连。
-- 安全：AuthKey 保存在 app-private SharedPreferences（`allowBackup=false`）；更高要求请使用 keyless 审批并在用后清除。`:private` 隐私窗口读取主进程发布的代理快照并应用同一本地代理；快照不可用时拒绝打开，避免绕过 Tailnet。代理端口不是应用身份边界：随机 loopback 地址只提高扫描成本，不能阻止已发现端口的同机应用。
+- 安全：AuthKey 经 Android Keystore 生成的密钥（别名 `median_tailnet_authkey`）以 AES-GCM 加密后存入 app-private SharedPreferences（`allowBackup=false`）；密钥不绑定用户认证，启动时静默自动重连；解密失败清空已存密文并按空值 fail-closed，由设置页重新录入；历史明文值在读取时自动迁移为密文。更高要求请使用 keyless 审批并在用后清除。`:private` 隐私窗口读取主进程发布的代理快照并应用同一本地代理；快照不可用时拒绝打开，避免绕过 Tailnet。代理端口不是应用身份边界：随机 loopback 地址只提高扫描成本，不能阻止已发现端口的同机应用。
 
 ## 边界
 

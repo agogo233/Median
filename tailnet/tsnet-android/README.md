@@ -26,7 +26,7 @@
 | 数据面自愈（watcher 式重启后 SOCKS/转发/UDP 句柄同端口/同 id 自动恢复） | ✅（loopback） |
 | 网络快照注入（JSON 接口快照 + 默认路由更新，解析单测） | ✅（单测） |
 | keyless 登录 URL 捕获 / 注册标记 / 15min 窗口 | ✅（单测；真机批准流程待验证） |
-| Go 单测 | ✅（17 + 新增 4 组） |
+| Go 单测 | ✅（35 组，含代理写/空闲截止 5 组） |
 | Android arm64 交叉编译 | ✅（`GOOS=android GOARCH=arm64`，~18MB 未裁剪） |
 
 ## 新增桥接 API（Median 控制器使用）
@@ -42,6 +42,8 @@ ListRoutes()                // JSON: primary 共享子网 CIDR 字符串数组
 ```
 
 普通 HTTP 转发会强制上游 `Connection: close`，避免 WebView 的 one-shot 代理连接在响应体读完后被 keep-alive 卡住；WebSocket Upgrade 保留双向管道。
+
+SOCKS5/HTTP 转发连接统一包一层 `deadlineConn`（`go/tsnetbridge/deadline.go`）：每次读设空闲截止、每次写设写截止，常量 `proxyWriteTimeout=60s`、`proxyIdleTimeout=120s`；协议握手（HTTP 响应头、SOCKS 握手）阶段收紧为 30s，进入转发后放宽到 120s。写截止防止对端停止读取时无限钉住转发协程，空闲截止自动关闭停滞隧道。
 
 ## 自愈与韧性设计
 

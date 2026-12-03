@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased · Tailnet 变体
+
+- Tailnet 本地代理转发增加写/空闲截止：单次写 60s、空闲 120s（握手阶段 30s），避免停滞对端无限钉住转发协程。
+- Tailnet AuthKey 改用 Android Keystore 密钥（别名 `median_tailnet_authkey`）做 AES-GCM 加密存储，历史明文值自动迁移，解密失败清空并 fail-closed。
+
 ## 2.4.0 · 2026-10-18 · versionCode 103
 
 Median Browser 2.4.0 是面向日常使用的正式 Android 发布版本，重点放在操作清晰、页面恢复稳定和本地数据可控。
