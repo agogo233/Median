@@ -461,18 +461,6 @@ public final class MainActivity extends Activity implements Runnable {
     private int currentTabIndex = 0;
 
     @Override
-    protected void onResume() {
-        super.onResume();
-        if (tailnet != null) tailnet.onForeground();
-    }
-
-    @Override
-    protected void onStop() {
-        super.onStop();
-        if (tailnet != null) tailnet.onBackground();
-    }
-
-    @Override
     protected void onCreate(Bundle state) {
         // Select the real Activity theme before WebView or window content is constructed. WebView
         // reads isLightTheme to expose prefers-color-scheme to websites.
@@ -11805,6 +11793,7 @@ public final class MainActivity extends Activity implements Runnable {
         // renderer freezing; merely opening another Activity must not turn a hot tab cold.
         if (services != null) services.trimMemory();
         maybeTrimTransientCache();
+        if (tailnet != null) tailnet.onBackground();
         super.onStop();
     }
 
@@ -11833,6 +11822,7 @@ public final class MainActivity extends Activity implements Runnable {
         maybeStartFastStartup();
         maybeCompleteStartup();
         if (pageFinished && isNetworkPage(currentPageUrl)) scheduleDeferredStartupWork();
+        if (tailnet != null) tailnet.onForeground();
     }
 
     @Override
