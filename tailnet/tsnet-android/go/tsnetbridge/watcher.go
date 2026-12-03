@@ -15,6 +15,8 @@ type reconnectWatcher struct {
 	n          *Node
 	interval   time.Duration
 	offlineFor time.Duration
+	maxRetry   time.Duration
+	retryDelay time.Duration
 	stopCh     chan struct{}
 	stopOnce   sync.Once
 }
@@ -31,6 +33,7 @@ func (n *Node) startWatcher() {
 		n:          n,
 		interval:   5 * time.Second,
 		offlineFor: 20 * time.Second,
+		maxRetry:   10 * time.Minute,
 		stopCh:     make(chan struct{}),
 	}
 	n.watcher = w
@@ -63,12 +66,20 @@ func (w *reconnectWatcher) loop() {
 	}()
 	var offlineSince time.Time
 	for {
+		n := w.n
+		// After consecutive failed restarts the retry spacing grows so a
+		// control plane that stays unreachable cannot spin a restart loop.
+		// The base cadence comes from the node so the app can slow the
+		// watcher down while backgrounded.
+		delay := n.watcherPollInterval()
+		if w.retryDelay > 0 {
+			delay = w.retryDelay
+		}
 		select {
 		case <-w.stopCh:
 			return
-		case <-time.After(w.interval):
+		case <-time.After(delay):
 		}
-		n := w.n
 		srv := n.runningServer()
 		if srv == nil {
 			n.mu.Lock()
@@ -80,6 +91,9 @@ func (w *reconnectWatcher) loop() {
 				genCopy := gen
 				if err := n.startWithGen(&genCopy); err != nil {
 					w.n.logf("watcher: retry failed: %v", err)
+					w.backoffRetry()
+				} else {
+					w.resetRetry()
 				}
 			}
 			// A user Stop() leaves StateClosed and the stop channel exits us;
@@ -97,6 +111,7 @@ func (w *reconnectWatcher) loop() {
 		healthy := err == nil && st != nil && st.Self != nil && st.Self.Online
 		if healthy {
 			offlineSince = time.Time{}
+			w.resetRetry()
 			// A previous restart may have left the data plane degraded;
 			// retry rebuilding the missing pieces.
 			if n.dataPlaneIncomplete() {
@@ -115,9 +130,30 @@ func (w *reconnectWatcher) loop() {
 			n.logf("watcher: restarting node after sustained offline period")
 			if err := n.restartNode(); err != nil {
 				n.logf("watcher: restart failed: %v", err)
+				w.backoffRetry()
+			} else {
+				w.resetRetry()
 			}
 		}
 	}
+}
+
+// backoffRetry doubles the retry spacing after consecutive failed restarts,
+// capped at maxRetry, so a control plane that stays unreachable cannot spin a
+// restart loop indefinitely. Only the loop goroutine mutates retryDelay.
+func (w *reconnectWatcher) backoffRetry() {
+	if w.retryDelay == 0 {
+		w.retryDelay = w.interval
+	}
+	w.retryDelay *= 2
+	if w.retryDelay > w.maxRetry {
+		w.retryDelay = w.maxRetry
+	}
+}
+
+// resetRetry clears the backoff once a restart attempt has succeeded.
+func (w *reconnectWatcher) resetRetry() {
+	w.retryDelay = 0
 }
 
 func (w *reconnectWatcher) markOffline(offlineSince *time.Time) {
@@ -203,6 +239,7 @@ func (n *Node) restartNode() error {
 		return nil
 	}
 	n.rebuildDataPlane()
+	n.refreshSubnetRoutes()
 	return nil
 }
 

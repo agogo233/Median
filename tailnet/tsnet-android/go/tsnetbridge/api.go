@@ -61,6 +61,7 @@ func SetEphemeral(enabled bool) {
 func SetAcceptRoutes(enabled bool) error { return Default().SetAcceptRoutes(enabled) }
 func AcceptRoutes() bool                 { return Default().AcceptRoutes() }
 func SetExitNode(stableID string) error  { return Default().SetExitNode(stableID) }
+func SetWatcherInterval(ms int)          { Default().SetWatcherInterval(ms) }
 func GetDNSConfig() (string, error)      { return Default().GetDNSConfig() }
 func ListExitNodes() (string, error)     { return Default().ListExitNodes() }
 func QueryDNS(name, queryType string) (string, error) {

@@ -22,9 +22,11 @@ import (
 // Security: Android loopback is shared by ordinary apps, so a loopback listener
 // is not an authentication boundary. The Android controller picks a random
 // 127/8 address and an ephemeral port to make accidental discovery unlikely,
-// but a malicious app that finds the listener can still use it. Keep this
-// defense-in-depth property and treat stronger proof (UID/VpnService) as future
-// work; do not describe the listener as app-isolated.
+// but a malicious app that finds the listener can still use it. Without an
+// exit node, dials are additionally filtered to tailnet-reachable targets
+// (see Node.checkProxyTarget) so the listener cannot be used for public
+// egress. Keep this defense-in-depth property and treat stronger proof
+// (UID/VpnService) as future work; do not describe the listener as app-isolated.
 
 // httpHandshakeTimeout caps the request-read phase so a stuck client cannot
 // pin a goroutine forever.
@@ -342,6 +344,9 @@ func (s *httpProxyServer) dialTarget(host, port string) (*Conn, error) {
 	resolved, rerr := s.node.resolveForProxy(host)
 	if rerr != nil {
 		return nil, rerr
+	}
+	if perr := s.node.checkProxyTarget(resolved); perr != nil {
+		return nil, perr
 	}
 	return s.node.Dial(resolved, portNum, 15000)
 }

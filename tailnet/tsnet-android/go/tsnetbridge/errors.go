@@ -21,6 +21,7 @@ const (
 	CodeListenFail    = "E_LISTEN_FAIL"
 	CodeTokenMismatch = "E_TOKEN_MISMATCH"
 	CodeIO            = "E_IO"
+	CodeAccessDenied  = "E_ACCESS_DENIED"
 )
 
 // BridgeError is a classified error carrying a stable Code.
@@ -71,6 +72,8 @@ func classifyText(s string) string {
 		return CodeTimeout
 	case strings.Contains(t, "no peer matched"):
 		return CodeDNSNoMatch
+	case strings.Contains(t, "not in the tailnet"):
+		return CodeAccessDenied
 	case strings.Contains(t, "auth") || strings.Contains(t, "unauthorized") || strings.Contains(t, "401"):
 		return CodeAuthFailed
 	case strings.Contains(t, "offline"):

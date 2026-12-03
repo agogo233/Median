@@ -135,6 +135,15 @@ type Node struct {
 	acceptRoutes bool
 	exitNodeID   string
 	exitNodeSet  bool
+
+	// Advertised subnet CIDRs cached from the last ListRoutes call; used by
+	// the proxy-target filter so shared-subnet destinations are accepted
+	// without a fresh Status() call on every dial.
+	subnetRoutes []*net.IPNet
+
+	// watcherInterval is the liveness-poll cadence of the reconnect watcher;
+	// adjustable by the app for background battery relief.
+	watcherInterval time.Duration
 }
 
 var defaultNode = &Node{state: StateIdle, acceptRoutes: true}
@@ -714,13 +723,39 @@ func (n *Node) SetExitNode(stableID string) error {
 	id := strings.TrimSpace(stableID)
 	n.mu.Lock()
 	n.exitNodeID = id
-	n.exitNodeSet = true
+	// An empty ID clears the selection; exitNodeSet must follow so the
+	// proxy-target filter stops exempting dials after the exit node is off.
+	n.exitNodeSet = id != ""
 	n.mu.Unlock()
 	mp := &ipn.MaskedPrefs{
 		Prefs:         ipn.Prefs{ExitNodeID: tailcfg.StableNodeID(id)},
 		ExitNodeIDSet: true,
 	}
 	return n.editLivePrefs(mp)
+}
+
+// SetWatcherInterval adjusts the liveness-poll cadence of the reconnect
+// watcher so the app can slow it down while backgrounded. Values below
+// 500ms are clamped; the default cadence is 5s.
+func (n *Node) SetWatcherInterval(ms int) {
+	if ms < 500 {
+		ms = 500
+	}
+	n.mu.Lock()
+	n.watcherInterval = time.Duration(ms) * time.Millisecond
+	n.mu.Unlock()
+}
+
+// watcherPollInterval returns the current watcher poll cadence, falling back
+// to the 5s default when unset.
+func (n *Node) watcherPollInterval() time.Duration {
+	n.mu.Lock()
+	d := n.watcherInterval
+	n.mu.Unlock()
+	if d <= 0 {
+		return 5 * time.Second
+	}
+	return d
 }
 
 // applyPrefs applies the desired tailnet prefs to a starting server. It is
@@ -956,11 +991,31 @@ func (n *Node) ListRoutes() (string, error) {
 		routes = append(routes, route)
 	}
 	sort.Strings(routes)
+	// Cache the advertised CIDRs for the proxy-target filter; unparseable
+	// entries are skipped rather than failing the whole list.
+	nets := make([]*net.IPNet, 0, len(routes))
+	for _, route := range routes {
+		if _, ipNet, perr := net.ParseCIDR(route); perr == nil {
+			nets = append(nets, ipNet)
+		}
+	}
+	n.mu.Lock()
+	n.subnetRoutes = nets
+	n.mu.Unlock()
 	b, jerr := json.Marshal(routes)
 	if jerr != nil {
 		return "", bridgeErr(CodeIO, "routes: marshal", jerr)
 	}
 	return string(b), nil
+}
+
+// refreshSubnetRoutes refreshes the cached shared-subnet CIDRs used by the
+// proxy-target filter so a watcher restart does not keep serving the
+// pre-restart route table until the app's next periodic refresh.
+func (n *Node) refreshSubnetRoutes() {
+	if _, err := n.ListRoutes(); err != nil {
+		n.logf("watcher: subnet route refresh failed: %v", err)
+	}
 }
 
 // QueryDNS executes a DNS query through the node's resolver and returns JSON
@@ -1047,6 +1102,66 @@ func (n *Node) resolveForProxy(host string) (string, error) {
 		}
 	}
 	return "", bridgeErr(CodeDNSNoMatch, fmt.Sprintf("proxy resolve %q", host), lastErr)
+}
+
+// checkProxyTarget rejects HTTP proxy dials whose resolved target cannot be
+// reached without an exit node. Without an exit node the tsnet node can only
+// route tailnet-internal addresses (CGNAT/ULA ranges and private ranges
+// served through subnet routers and split DNS); the filter keeps that
+// invariant explicit instead of relying on magicsock dial failures. The
+// dialOverride test harness is exempt.
+func (n *Node) checkProxyTarget(resolved string) error {
+	n.mu.Lock()
+	exitSet := n.exitNodeSet
+	routes := n.subnetRoutes
+	override := n.dialOverride != nil
+	n.mu.Unlock()
+	if exitSet || override {
+		return nil
+	}
+	ip := net.ParseIP(resolved)
+	if ip == nil {
+		return bridgeErr(CodeBadParam, "proxy target is not an IP address", nil)
+	}
+	if isTailnetTargetIP(ip, routes) {
+		return nil
+	}
+	return bridgeErr(CodeAccessDenied, "proxy target is not in the tailnet (exit node not enabled)", nil)
+}
+
+// tailnetTargetRanges are the address families reachable through the tsnet
+// node without an exit node: Tailscale CGNAT/ULA plus the private ranges
+// subnet routers and split DNS can serve.
+var tailnetTargetRanges = []*net.IPNet{
+	mustCIDR("100.64.0.0/10"),
+	mustCIDR("fd7a:115c:a1e0::/48"),
+	mustCIDR("10.0.0.0/8"),
+	mustCIDR("172.16.0.0/12"),
+	mustCIDR("192.168.0.0/16"),
+	mustCIDR("169.254.0.0/16"),
+	mustCIDR("fc00::/7"),
+}
+
+func mustCIDR(raw string) *net.IPNet {
+	_, ipNet, err := net.ParseCIDR(raw)
+	if err != nil {
+		panic("tsnetbridge: bad CIDR constant " + raw)
+	}
+	return ipNet
+}
+
+func isTailnetTargetIP(ip net.IP, extra []*net.IPNet) bool {
+	for _, ipNet := range tailnetTargetRanges {
+		if ipNet.Contains(ip) {
+			return true
+		}
+	}
+	for _, ipNet := range extra {
+		if ipNet != nil && ipNet.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 // parseDNSAddresses extracts A/AAAA answers from a DNS wire response.
