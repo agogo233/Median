@@ -47,4 +47,10 @@ public interface TailnetGateway {
      * the proxy is available.
      */
     boolean isTailnetInternalHost(String host);
+
+    /** App-lifecycle hook: slow down background maintenance for battery relief. */
+    void onBackground();
+
+    /** App-lifecycle hook: restore normal background maintenance cadence. */
+    void onForeground();
 }

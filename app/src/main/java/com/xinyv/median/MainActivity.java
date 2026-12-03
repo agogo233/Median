@@ -461,6 +461,18 @@ public final class MainActivity extends Activity implements Runnable {
     private int currentTabIndex = 0;
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        if (tailnet != null) tailnet.onForeground();
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        if (tailnet != null) tailnet.onBackground();
+    }
+
+    @Override
     protected void onCreate(Bundle state) {
         // Select the real Activity theme before WebView or window content is constructed. WebView
         // reads isLightTheme to expose prefers-color-scheme to websites.
@@ -494,7 +506,7 @@ public final class MainActivity extends Activity implements Runnable {
         deviceProfile = DeviceProfile.detect(this);
         migrateLegacyLogoExample();
         homeImages = new HomeImageStore(this);
-        favicons = new FaviconStore(this);
+        favicons = new FaviconStore(this, tailnet);
         searchEngines = new SearchEngineStore(prefs);
         adBlockEnabled = prefs.getBoolean("adblock", true);
         startupCustomRulesReady = !adBlockEnabled;
@@ -516,7 +528,7 @@ public final class MainActivity extends Activity implements Runnable {
         passwordSavePromptsEnabled = prefs.getBoolean("password_save_prompts", true);
         if (!MODE_PERFORMANCE.equals(performanceMode) && !MODE_POWER_SAVE.equals(performanceMode)) performanceMode = MODE_STANDARD;
         siteExceptions = new HashSet<String>(prefs.getStringSet("site_exceptions", new HashSet<String>()));
-        services = new BrowserServices(this);
+        services = new BrowserServices(this, tailnet);
         startupExecutor = BackgroundExecutor.create(2, 8, "median-startup", false);
         navigationExecutor = BackgroundExecutor.create(1, 2, "median-navigation", true);
         scriptExecutor = BackgroundExecutor.create(1, 64, "median-work", false);

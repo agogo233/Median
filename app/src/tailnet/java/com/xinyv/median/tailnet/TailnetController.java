@@ -74,6 +74,7 @@ final class TailnetController implements TailnetGateway {
     private volatile boolean proxyApplied;
     private volatile boolean recovering;
     private volatile long recoveryDeadline;
+    private volatile boolean background;
     private volatile String lastStatus = "";
 
     private final StatusCallback statusCallback = new StatusCallback() {
@@ -138,6 +139,11 @@ final class TailnetController implements TailnetGateway {
             worker.execute(new Runnable() {
                 @Override public void run() { refreshNetworkConfig(); }
             });
+            synchronized (lock) {
+                // A run already dequeued when the app went background must not
+                // restart the 30s cycle; onForeground re-arms it instead.
+                if (background) return;
+            }
             main.postDelayed(this, NETWORK_REFRESH_MS);
         }
     };
@@ -191,6 +197,18 @@ final class TailnetController implements TailnetGateway {
 
     @Override public void initialize(Context ignored) {
         // The factory creates one process-wide controller with an application context.
+        autoStartIfConfigured();
+    }
+
+    /**
+     * Reconnects silently on process start when a pre-auth key is already
+     * stored; keyless mode needs a user-driven approval flow and never
+     * auto-starts. start() is idempotent, so a repeated initialize is safe.
+     */
+    private void autoStartIfConfigured() {
+        TailnetSettings current = settings;
+        if (current == null || current.authKey.length() == 0) return;
+        start();
     }
 
     @Override public boolean isAvailable() {
@@ -496,6 +514,33 @@ final class TailnetController implements TailnetGateway {
         }
     }
 
+    /** App-lifecycle hook: pause periodic refresh and slow the watcher for battery relief. */
+    @Override public void onBackground() {
+        synchronized (lock) {
+            if (!connected || background) return;
+            background = true;
+        }
+        main.removeCallbacks(networkRefresh);
+        setWatcherInterval(60_000L);
+    }
+
+    /** App-lifecycle hook: resume periodic refresh and the watcher cadence. */
+    @Override public void onForeground() {
+        synchronized (lock) {
+            if (!connected || !background) return;
+            background = false;
+        }
+        setWatcherInterval(5_000L);
+        main.postDelayed(networkRefresh, NETWORK_REFRESH_MS);
+    }
+
+    private void setWatcherInterval(long ms) {
+        try {
+            Tsnetbridge.setWatcherInterval(ms);
+        } catch (RuntimeException | LinkageError ignored) {
+        }
+    }
+
     @Override public int proxyPort() {
         return connected ? proxyPort : 0;
     }
@@ -641,6 +686,7 @@ final class TailnetController implements TailnetGateway {
             if (recoveryDeadline == 0L) {
                 recoveryDeadline = System.currentTimeMillis() + RECOVERY_GRACE_MS;
             }
+            stateText = "连接中断，恢复中…";
         }
     }
 
@@ -749,9 +795,12 @@ final class TailnetController implements TailnetGateway {
                 // Do not clear recovery while the watcher is still tearing the
                 // old listener down (recovering) or before Start completes
                 // (starting); otherwise a health tick can race the restart.
+                // Once the live proxy is applied, recovery is over: restore the
+                // connected status text the recovery phase had overridden.
                 synchronized (lock) {
                     recovering = false;
                     recoveryDeadline = 0L;
+                    stateText = "已连接 · 代理端口 " + port;
                 }
                 main.removeCallbacks(proxyRetry);
             }

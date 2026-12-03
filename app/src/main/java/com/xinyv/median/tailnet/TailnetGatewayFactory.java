@@ -24,6 +24,8 @@ public final class TailnetGatewayFactory {
         @Override public String proxyHost() { return ""; }
         @Override public boolean shouldProxyHost(String host) { return false; }
         @Override public boolean isTailnetInternalHost(String host) { return false; }
+        @Override public void onBackground() {}
+        @Override public void onForeground() {}
     };
 
     private TailnetGatewayFactory() {}
