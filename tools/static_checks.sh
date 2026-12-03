@@ -418,7 +418,7 @@ rg -Fq 'updateInFlight.compareAndSet(false, true)' app/src/main/java/com/xinyv/m
 rg -Fq 'manualUpdatePending.set(true)' app/src/main/java/com/xinyv/median/FilterSubscriptionStore.java
 rg -Fq 'collectUpdateTargets(runAutomatic)' app/src/main/java/com/xinyv/median/FilterSubscriptionStore.java
 rg -Fq 'cosmeticInjected.putIfAbsent(source, ticket)' app/src/main/java/com/xinyv/median/MainActivity.java
-rg -Fq 'services = new BrowserServices(this)' app/src/main/java/com/xinyv/median/MainActivity.java
+rg -Fq 'services = new BrowserServices(this, tailnet)' app/src/main/java/com/xinyv/median/MainActivity.java
 rg -Fq 'class BookmarkFolderStore' app/src/main/java/com/xinyv/median/BookmarkFolderStore.java
 rg -Fq 'return UrlStoragePolicy.normalize(value);' app/src/main/java/com/xinyv/median/BookmarkFolderStore.java
 rg -Fq 'bookmarkFolders.path(folderId)' app/src/main/java/com/xinyv/median/MainActivity.java
