@@ -5,6 +5,8 @@ package com.xinyv.median;
 
 import android.content.Context;
 
+import com.xinyv.median.tailnet.TailnetGateway;
+
 /**
  * Owns feature services that are not needed to render the first page.
  *
@@ -14,6 +16,7 @@ import android.content.Context;
  */
 final class BrowserServices {
     private final Context context;
+    private final TailnetGateway tailnet;
     private FilterSubscriptionStore filters;
     private ScriptValueStore scriptValues;
     private DownloadStore downloads;
@@ -22,8 +25,9 @@ final class BrowserServices {
     private PasswordVault passwords;
     private PerformanceMonitor performance;
 
-    BrowserServices(Context context) {
+    BrowserServices(Context context, TailnetGateway tailnet) {
         this.context = context.getApplicationContext();
+        this.tailnet = tailnet;
     }
 
     synchronized ScriptValueStore scriptValues() {
@@ -32,7 +36,7 @@ final class BrowserServices {
     }
 
     synchronized FilterSubscriptionStore filters() {
-        if (filters == null) filters = new FilterSubscriptionStore(context);
+        if (filters == null) filters = new FilterSubscriptionStore(context, tailnet);
         return filters;
     }
 

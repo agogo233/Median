@@ -39,6 +39,7 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.xinyv.median.tailnet.TailnetGatewayFactory;
 import com.xinyv.median.tailnet.TailnetProxyState;
 
 import org.json.JSONObject;
@@ -154,7 +155,8 @@ public final class PrivateActivity extends Activity {
                     String customRules = getSharedPreferences("median_browser_v2", MODE_PRIVATE)
                             .getString("custom_filter_rules", "");
                     try {
-                        loadedStore = new FilterSubscriptionStore(getApplicationContext());
+                        loadedStore = new FilterSubscriptionStore(getApplicationContext(),
+                                TailnetGatewayFactory.create());
                         adBlock.updateRules(customRules, loadedStore.readEnabledRuleSources());
                     } catch (RuntimeException loadError) {
                         if (loadedStore != null) loadedStore.close();

@@ -13,9 +13,14 @@ import android.util.AtomicFile;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import com.xinyv.median.tailnet.TailnetGateway;
+
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.net.HttpURLConnection;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
 import java.net.URL;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
@@ -61,6 +66,7 @@ final class FilterSubscriptionStore {
 
     private final SharedPreferences prefs;
     private final File directory;
+    private final TailnetGateway tailnet;
     private final ArrayList<Subscription> subscriptions = new ArrayList<Subscription>();
     private final ThreadPoolExecutor worker =
             BackgroundExecutor.create(1, 1, "median-filter", false);
@@ -70,10 +76,11 @@ final class FilterSubscriptionStore {
     private volatile boolean automaticUpdateInFlight;
     private volatile boolean closed;
 
-    FilterSubscriptionStore(Context context) {
+    FilterSubscriptionStore(Context context, TailnetGateway tailnet) {
         prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         directory = new File(context.getFilesDir(), "filter-subscriptions");
         if (!directory.isDirectory()) directory.mkdirs();
+        this.tailnet = tailnet;
         load();
     }
 
@@ -250,12 +257,24 @@ final class FilterSubscriptionStore {
         if (!isHttps(target.url)) throw new IllegalArgumentException("非 HTTPS 订阅已拒绝");
         HttpURLConnection connection = null;
         try {
+            Proxy proxy = null;
+            TailnetGateway gateway = tailnet;
+            if (gateway != null && gateway.shouldProxyHost(
+                    NetworkSecurity.normalizedHost(new URL(target.url)))) {
+                // Fail closed: a subscription that must go through the tailnet
+                // proxy is never fetched directly, even when the proxy is not ready.
+                if (!gateway.isConnected()) throw new IOException("Tailnet 未连接，订阅更新已拒绝");
+                String proxyHost = gateway.proxyHost();
+                int proxyPort = gateway.proxyPort();
+                if (proxyHost.length() == 0 || proxyPort <= 0) throw new IOException("Tailnet 代理未就绪，订阅更新已拒绝");
+                proxy = new Proxy(Proxy.Type.HTTP, new InetSocketAddress(proxyHost, proxyPort));
+            }
             HashMap<String, String> headers = new HashMap<String, String>();
             headers.put("Accept", "text/plain, application/octet-stream;q=0.8, */*;q=0.2");
             headers.put("User-Agent", "MedianBrowser/2.0 filter updater");
             if (target.etag.length() > 0) headers.put("If-None-Match", target.etag);
             if (target.lastModified.length() > 0) headers.put("If-Modified-Since", target.lastModified);
-            connection = NetworkSecurity.openPublicHttpsGetFollowingRedirects(new URL(target.url), 12000, 25000, headers);
+            connection = NetworkSecurity.openPublicHttpsGetFollowingRedirects(new URL(target.url), 12000, 25000, headers, proxy);
             int status = connection.getResponseCode();
             if (status == HttpURLConnection.HTTP_NOT_MODIFIED) {
                 updateMetadata(target.id, System.currentTimeMillis(), target.ruleCount, target.etag, target.lastModified, "");

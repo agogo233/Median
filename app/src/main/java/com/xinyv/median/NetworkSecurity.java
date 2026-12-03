@@ -12,6 +12,7 @@ import java.net.Inet4Address;
 import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.MalformedURLException;
+import java.net.Proxy;
 import java.net.URL;
 import java.util.Collections;
 import java.util.Locale;
@@ -85,8 +86,22 @@ final class NetworkSecurity {
 
     /** HTTPS fetch for subscriptions and executable script assets; rejects local/private targets at every hop. */
     static HttpURLConnection openPublicHttpsGetFollowingRedirects(URL initial, int connectTimeout,
-                                                                  int readTimeout, Map<String, String> headers) throws Exception {
-        return openGetFollowingRedirects(initial, true, true, connectTimeout, readTimeout, headers);
+                                                                   int readTimeout, Map<String, String> headers) throws Exception {
+        return openGetFollowingRedirects(initial, true, true, connectTimeout, readTimeout, headers, null);
+    }
+
+    /**
+     * HTTPS fetch routed through an HTTP proxy (tailnet local proxy). The
+     * public-target guard is skipped when a proxy is given: destination
+     * policy is enforced by the proxy itself (bridge-side tailnet-target
+     * filter or exit-node full tunnel), and the proxy resolves targets
+     * through the tailnet node rather than the system resolver.
+     */
+    static HttpURLConnection openPublicHttpsGetFollowingRedirects(URL initial, int connectTimeout,
+                                                                   int readTimeout, Map<String, String> headers,
+                                                                   Proxy proxy) throws Exception {
+        return openGetFollowingRedirects(initial, true, proxy == null, connectTimeout, readTimeout,
+                headers, proxy);
     }
 
     /** Public HTTP(S) media fetch; credential headers are retained only on the original origin. */
@@ -96,8 +111,8 @@ final class NetworkSecurity {
     }
 
     private static HttpURLConnection openGetFollowingRedirects(URL initial, boolean httpsOnly, boolean publicOnly,
-                                                               int connectTimeout, int readTimeout,
-                                                               Map<String, String> headers) throws Exception {
+                                                                int connectTimeout, int readTimeout,
+                                                                Map<String, String> headers, Proxy proxy) throws Exception {
         URL current = httpsOnly ? parseHttpsUrl(initial.toString()) : parseHttpUrl(initial.toString());
         URL first = current;
         Map<String, String> safeHeaders = headers == null ? Collections.<String, String>emptyMap() : headers;
@@ -105,7 +120,8 @@ final class NetworkSecurity {
             if (publicOnly) requirePublicHost(normalizedHost(current));
             HttpURLConnection connection = null;
             try {
-                connection = (HttpURLConnection) current.openConnection();
+                connection = (HttpURLConnection) (proxy != null
+                        ? current.openConnection(proxy) : current.openConnection());
                 connection.setInstanceFollowRedirects(false);
                 connection.setConnectTimeout(connectTimeout);
                 connection.setReadTimeout(readTimeout);

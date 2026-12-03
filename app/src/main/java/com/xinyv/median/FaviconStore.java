@@ -8,11 +8,15 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.util.AtomicFile;
 
+import com.xinyv.median.tailnet.TailnetGateway;
+
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
 import java.net.URL;
 import java.util.Locale;
 
@@ -21,10 +25,12 @@ final class FaviconStore {
     private static final int MAX_ICON_BYTES = 64 * 1024;
     private static final int MAX_ICON_DIMENSION = 64;
     private final File directory;
+    private final TailnetGateway tailnet;
 
-    FaviconStore(Context context) {
+    FaviconStore(Context context, TailnetGateway tailnet) {
         // Favicons are tiny and user-visible; cacheDir can be evicted between launches.
         directory = new File(context.getFilesDir(), "favicons");
+        this.tailnet = tailnet;
     }
 
     boolean put(String host, Bitmap icon) {
@@ -85,11 +91,22 @@ final class FaviconStore {
         String normalized = normalizeHost(host);
         if (normalized.length() == 0) return false;
         if (has(normalized)) return true;
+        Proxy proxy = null;
+        TailnetGateway gateway = tailnet;
+        if (gateway != null && gateway.shouldProxyHost(normalized)) {
+            // Fail closed: a host that must go through the tailnet proxy is
+            // never fetched directly, even when the proxy is not ready.
+            if (!gateway.isConnected()) return false;
+            String proxyHost = gateway.proxyHost();
+            int proxyPort = gateway.proxyPort();
+            if (proxyHost.length() == 0 || proxyPort <= 0) return false;
+            proxy = new Proxy(Proxy.Type.HTTP, new InetSocketAddress(proxyHost, proxyPort));
+        }
         HttpURLConnection connection = null;
         try {
             URL endpoint = new URL("https", normalized, -1, "/favicon.ico");
             connection = NetworkSecurity.openPublicHttpsGetFollowingRedirects(endpoint, 900, 1800,
-                    null);
+                    null, proxy);
             int status = connection.getResponseCode();
             if (status < 200 || status >= 300) return false;
             long declared = connection.getContentLengthLong();
