@@ -4,6 +4,12 @@
 
 - Tailnet 本地代理转发增加写/空闲截止：单次写 60s、空闲 120s（握手阶段 30s），避免停滞对端无限钉住转发协程。
 - Tailnet AuthKey 改用 Android Keystore 密钥（别名 `median_tailnet_authkey`）做 AES-GCM 加密存储，历史明文值自动迁移，解密失败清空并 fail-closed。
+- 启动时若存有 AuthKey 则节点静默自动重连；keyless 配置不自动启动，仍需手动批准。恢复期显示"连接中断，恢复中…"，代理应用成功后恢复已连接状态。
+- 图标与过滤规则更新和脚本/下载一样走本地代理，代理不可用时拒绝，不回退明文直连。
+- 重连 watcher 连续失败时指数退避（10s 至 10min 封顶，成功复位）；应用退后台时 watcher 降频至 60s 并暂停 30s 网络刷新，回前台恢复。
+- 未选 exit node 时本地 HTTP 代理仅转发 Tailnet 内网目标（CGNAT/ULA、私有网段、缓存的共享子网 CIDR），公共目标被拒；选择 exit node 后全量放行，清除后立即恢复过滤。
+- 修复 WebView 代理覆盖支持误报：Chromium glue 广播的是版本化内部 token（`PROXY_OVERRIDE:3`），旧代码按公开名查询导致所有设备误报"不支持"。诊断页新增"代理覆盖/特性数"行，代理失败提示附带 WebView 提供程序信息。
+- WebView glue 特性表加载不再吞掉瞬态失败：仅 glue 入口缺失按真不支持处理，瞬态失败在下次查询时自动重试，无需重启应用。
 
 ## 2.4.0 · 2026-10-18 · versionCode 103
 

@@ -26,7 +26,7 @@
 | 数据面自愈（watcher 式重启后 SOCKS/转发/UDP 句柄同端口/同 id 自动恢复） | ✅（loopback） |
 | 网络快照注入（JSON 接口快照 + 默认路由更新，解析单测） | ✅（单测） |
 | keyless 登录 URL 捕获 / 注册标记 / 15min 窗口 | ✅（单测；真机批准流程待验证） |
-| Go 单测 | ✅（35 组，含代理写/空闲截止 5 组） |
+| Go 单测 | ✅（40 组，含代理写/空闲截止、代理目标过滤、watcher 生命周期与 SetWatcherInterval、WebSocket 升级转发组） |
 | Android arm64 交叉编译 | ✅（`GOOS=android GOARCH=arm64`，~18MB 未裁剪） |
 
 ## 新增桥接 API（Median 控制器使用）
@@ -41,14 +41,14 @@ ListExitNodes()             // JSON: 可选 exit node 列表（selected/online �
 ListRoutes()                // JSON: primary 共享子网 CIDR 字符串数组
 ```
 
-普通 HTTP 转发会强制上游 `Connection: close`，避免 WebView 的 one-shot 代理连接在响应体读完后被 keep-alive 卡住；WebSocket Upgrade 保留双向管道。
+普通 HTTP 转发会强制上游 `Connection: close`，避免 WebView 的 one-shot 代理连接在响应体读完后被 keep-alive 卡住；WebSocket Upgrade 保留双向管道。未选 exit node（`SetExitNode("")` 或默认）时代理只做目标门禁：仅放行 Tailnet 内网目标（CGNAT `100.64.0.0/10`、ULA `fd7a:115c:a1e0::/48`、私有 ULA `fc00::/7`、RFC1918、链路本地与缓存的共享子网 CIDR），公共 IP 返回 `E_ACCESS_DENIED`；选择 exit node 后全量放行，清除 exit node 立即恢复门禁（测试模式 `dialOverride` 豁免）。
 
 SOCKS5/HTTP 转发连接统一包一层 `deadlineConn`（`go/tsnetbridge/deadline.go`）：每次读设空闲截止、每次写设写截止，常量 `proxyWriteTimeout=60s`、`proxyIdleTimeout=120s`；协议握手（HTTP 响应头、SOCKS 握手）阶段收紧为 30s，进入转发后放宽到 120s。写截止防止对端停止读取时无限钉住转发协程，空闲截止自动关闭停滞隧道。
 
 ## 自愈与韧性设计
 
 - **秒级网络切换**：生产 Median 由 Java 桥 `TailnetNetworkBridge`（`app/src/tailnet`）注册系统网络回调（Wi-Fi↔蜂窝/链路变化）把接口快照（JSON）喂给 Go；Kotlin 参考实现 `TsnetNetworkMonitor` 仅 demo 使用，不进 APK。有效快照替换启动期的静态接口枚举，并告知 tsnet 当前默认路由接口，magicsock 重新绑定新出口，**无需重启节点**。
-- **兜底 watcher**：5s 轮询 + 20s 离线阈值，节点持续离线才整体重启（复用 dataDir 持久身份，不消耗新 AuthKey）；回调序列 `running → recovering → starting → running`，上层可用 `recovering` 驱动“后台自愈中”的转圈 UI。
+- **兜底 watcher**：5s 轮询 + 20s 离线阈值，节点持续离线才整体重启（复用 dataDir 持久身份，不消耗新 AuthKey）；连续重启失败时指数退避（10s 起、10min 封顶，成功复位），控制面不可达不会形成重启风暴；应用可经 `SetWatcherInterval(ms)`（下限 500ms）降频轮询，Median 后台降至 60s、回前台恢复 5s。回调序列 `running → recovering → starting → running`，上层可用 `recovering` 驱动"后台自愈中"的转圈 UI。
 - **数据面自动恢复**：重启前记住期望的代理/转发/UDP 配置，Start 成功后原样重建（SOCKS/HTTP/转发同端口、UDP 句柄保持原 id，上层句柄继续有效）。重建失败按 watcher tick 重试，**连续 3 轮失败即停止并置“数据面不完整”**（`dataPlaneLastError()` 可查），转手动恢复。
 - **瞬时故障不杀服务**：SOCKS/HTTP/转发的 accept 循环对瞬时错误 100ms→1s 指数退避；握手阶段 30s 截止（防卡死客户端钉住协程）。
 - **panic 兜底**：所有 JNI 可达入口与 accept/处理协程均 recover，把崩溃降级为日志+错误，避免进程级崩溃。
@@ -66,6 +66,8 @@ SOCKS5/HTTP 转发连接统一包一层 `deadlineConn`（`go/tsnetbridge/deadlin
 | Start → Online（本机 Headscale 环回） | 首次注册 ~10–15s；复用持久化身份 ~6–8s |
 | AAR 体积 | 单 ABI arm64-v8a，待环境实测（`make aar`；需 NDK + 安装 gomobile，见 Makefile `gomobile-install`） |
 
+体积构成：AAR 大头是 `libgojni.so`（Go 运行时 + tailscale 全量），`ts_omit_*` 收益 <0.1%、不可进一步裁剪；debug AAR 含 arm64-v8a + x86_64 双 ABI，体积约为 release（仅 arm64-v8a）的两倍。
+
 ## 已知限制与坑（已内置规避）
 
 1. **Android netlink 崩溃（tailscale#17311）**：tsnet 启动时 `net.Interfaces()` 走 netlink，被 Android SELinux 禁止。
@@ -77,7 +79,7 @@ SOCKS5/HTTP 转发连接统一包一层 `deadlineConn`（`go/tsnetbridge/deadlin
 4. **Funnel 不可用**（tailscale#21719）：本库不使用 Funnel。
 5. **gomobile 类型限制**：不导出 `net.Conn` 本体，用句柄（`Conn`/`UDPSocket`）。
 6. **包体积**：tsnet 全量较重，建议 gomobile AAR 阶段再叠加 `ts_omit_*` 裁剪与 `-ldflags "-s -w"`。
-7. **代理门禁**：生产 SOCKS5 用 `TsnetProxy.startTokened()`（随机 token，仅本进程持有）；WebView 走 `startForWebView()`（HTTP 代理：https 用 CONNECT，http 用 absolute-form 普通请求；因为 androidx.webkit ProxyConfig 不支持 SOCKS）。HTTP 代理应绑定随机 127/8 地址 + 随机端口以降低扫描面；Android 普通应用共享 loopback，随机地址不是认证边界。
+7. **代理门禁**：生产 SOCKS5 用 `TsnetProxy.startTokened()`（随机 token，仅本进程持有）；WebView 走 `startForWebView()`（HTTP 代理：https 用 CONNECT，http 用 absolute-form 普通请求；因为 androidx.webkit ProxyConfig 不支持 SOCKS）。HTTP 代理应绑定随机 127/8 地址 + 随机端口以降低扫描面；Android 普通应用共享 loopback，随机地址不是认证边界。未选 exit node 时 HTTP 代理另有目标门禁（`checkProxyTarget`）：仅放行 Tailnet 内网目标，公共 IP 被拒。
 8. **日志脱敏**：桥接层 `redact()` 统一遮蔽 auth key / URL 凭据 / 长 hex 密钥后再回调 `OnLog`；SOCKS 认证失败日志不回显用户名。
 9. **keyless + 临时节点**：临时节点离线即注销，keyless 首次注册后身份即失效、下次还要重新批准——不要同时开（demo 默认关）。
 
