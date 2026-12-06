@@ -35,6 +35,18 @@ func TestIsTailnetTargetIP(t *testing.T) {
 	if isTailnetTargetIP(net.ParseIP("192.168.1.1"), []*net.IPNet{privateRoute}) {
 		t.Error("private range outside shared routes must stay rejected")
 	}
+	// A shared-subnet route may advertise any CIDR, including a public range:
+	// the advertised network stays reachable even without an exit node.
+	_, publicRoute, perr := net.ParseCIDR("203.0.113.0/24")
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	if !isTailnetTargetIP(net.ParseIP("203.0.113.9"), []*net.IPNet{publicRoute}) {
+		t.Error("public shared-subnet CIDR must be reachable through its advertised route")
+	}
+	if isTailnetTargetIP(net.ParseIP("203.0.114.9"), []*net.IPNet{publicRoute}) {
+		t.Error("an address outside the advertised shared route must stay rejected")
+	}
 }
 
 func TestCheckProxyTarget(t *testing.T) {

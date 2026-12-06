@@ -1159,18 +1159,14 @@ func (n *Node) isTailnetTargetIP(ip net.IP) bool {
 }
 
 // tailnetTargetRanges are the address families always reachable through the
-// tsnet node without an exit node: Tailscale CGNAT and ULA. Private ranges are
-// only reachable when a matching shared-subnet route is actually advertised.
+// tsnet node without an exit node: Tailscale CGNAT and ULA. Everything else
+// (RFC1918, private ULA, link-local, and any advertised shared-subnet CIDR,
+// public or private) is reachable only through the cached shared-subnet
+// routes passed as `extra`. This keeps a subnet router's advertised networks
+// reachable while removing the unconditional private/link-local allowlist.
 var tailnetTargetRanges = []*net.IPNet{
 	mustCIDR("100.64.0.0/10"),
 	mustCIDR("fd7a:115c:a1e0::/48"),
-}
-
-var privateTailnetRanges = []*net.IPNet{
-	mustCIDR("10.0.0.0/8"),
-	mustCIDR("172.16.0.0/12"),
-	mustCIDR("192.168.0.0/16"),
-	mustCIDR("fc00::/7"),
 }
 
 func mustCIDR(raw string) *net.IPNet {
@@ -1186,16 +1182,6 @@ func isTailnetTargetIP(ip net.IP, extra []*net.IPNet) bool {
 		if ipNet.Contains(ip) {
 			return true
 		}
-	}
-	private := false
-	for _, ipNet := range privateTailnetRanges {
-		if ipNet.Contains(ip) {
-			private = true
-			break
-		}
-	}
-	if !private {
-		return false
 	}
 	for _, ipNet := range extra {
 		if ipNet != nil && ipNet.Contains(ip) {

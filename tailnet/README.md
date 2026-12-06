@@ -43,7 +43,7 @@ adb install -r median-tailnet-debug.apk
 - split DNS：`GetDNSConfig()` 返回稳定 JSON（后缀、搜索域、resolver），`QueryDNS()` 返回原始 DNS 响应。
 - 共享子网 CIDR：`ListRoutes()` 返回 primary subnet routes，Android 控制器把它们加入 WebView 反向 bypass。
 - exit node：`ListExitNodes()` 枚举可选节点，`SetExitNode(stableID)` 选择/清除。
-- HTTP 代理：`CONNECT` 用于 https，absolute-form 普通 HTTP 用于 http；解析走 tsnet DNS，不调用系统 DNS。转发连接带写/空闲截止：单次写 60s、空闲 120s（隧道建立与响应头阶段收紧为 30s），防止对端停滞钉住转发协程。未选 exit node 时仅转发 Tailnet 内网目标：CGNAT/ULA 无条件放行，RFC1918 与私有 ULA 仅当存在匹配的缓存共享子网路由，公共目标被拒；选择 exit node 后全量放行。普通 HTTP 另做页面来源校验（内部页面来源 / 顶层导航 / 应用一次性标记），公网页面无法借道内网目标；CONNECT 不含来源信息，仅受目标门禁约束（已知边界）。
+- HTTP 代理：`CONNECT` 用于 https，absolute-form 普通 HTTP 用于 http；解析走 tsnet DNS，不调用系统 DNS。转发连接带写/空闲截止：单次写 60s、空闲 120s（隧道建立与响应头阶段收紧为 30s），防止对端停滞钉住转发协程。未选 exit node 时仅转发 Tailnet 内网目标：CGNAT/ULA 无条件放行；其余目标仅当落在已通告的共享子网内（共享子网 CIDR 任意，公共或私有）；不属于共享子网的公共地址被拒；选择 exit node 后全量放行。普通 HTTP 另做页面来源校验（内部页面来源 / 顶层导航 / 应用一次性标记），公网页面无法借道内网目标；CONNECT 不含来源信息，仅受目标门禁约束（已知边界）。
 - 普通 HTTP 上游强制 `Connection: close`，避免 one-shot 代理被 keep-alive 卡住。
 - 本地代理监听随机 `127/8` 地址 + 随机端口，并限制并发连接数；这是降低被同机应用发现的加固，不是认证。Android 普通应用的 loopback 默认共享，能发现该端口的应用仍可使用代理。
 - Android 控制器：`TailnetController` 负责 tsnet 生命周期、配置持久化、本地 HTTP 代理，以及 `ProxyController` 反向 bypass；设置入口只在 `TAILNET_ENABLED` 构建中出现。重连 watcher 连续失败时指数退避（10s 至 10min 封顶，成功复位）；应用退后台时 watcher 降频至 60s、网络刷新降为 60s 续期（保持代理快照不过期，隐私窗口不被误关），回前台恢复 30s 节奏（`onBackground`/`onForeground` 钩子挂在 `onStop`/`onResume`）。断开进行中的重连请求会在断开完成后自动执行。
