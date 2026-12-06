@@ -110,7 +110,9 @@ func (s *UDPSocket) LocalPort() int {
 }
 
 // SendTo sends one datagram to host:port via the tailnet. The host is
-// resolved with the tailnet resolver (MagicDNS aware).
+// resolved through the node (peers + split DNS, never the system resolver)
+// and gated by the same target filter as the HTTP/SOCKS proxies: without an
+// exit node, datagrams may only leave for tailnet-reachable destinations.
 func (s *UDPSocket) SendTo(host string, port int, payload []byte) (err error) {
 	defer func() {
 		if r := recover(); r != nil && s.node != nil {
@@ -125,22 +127,22 @@ func (s *UDPSocket) SendTo(host string, port int, payload []byte) (err error) {
 	if closed || pc == nil {
 		return errors.New("tsnetbridge: udp socket closed")
 	}
-	ips, err := s.node.Resolve(host)
+	if s.node == nil {
+		return errors.New("tsnetbridge: udp socket detached")
+	}
+	ip, err := s.node.resolveForProxy(host)
 	if err != nil {
 		return err
 	}
-	var lastErr error
-	for _, ip := range ips {
-		_, err := pc.WriteTo(payload, &net.UDPAddr{IP: net.ParseIP(ip), Port: port})
-		if err == nil {
-			return nil
-		}
-		lastErr = err
+	if err := s.node.checkProxyTarget(ip); err != nil {
+		return err
 	}
-	if lastErr == nil {
-		lastErr = errors.New("no addresses")
+	addrIP := net.ParseIP(ip)
+	if addrIP == nil {
+		return errors.New("tsnetbridge: udp target did not resolve to an IP")
 	}
-	return lastErr
+	_, err = pc.WriteTo(payload, &net.UDPAddr{IP: addrIP, Port: port})
+	return err
 }
 
 // UDPRcv is the result of a single UDP receive: the received payload and the

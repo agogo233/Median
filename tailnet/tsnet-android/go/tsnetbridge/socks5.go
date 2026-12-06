@@ -19,6 +19,10 @@ import (
 // a goroutine forever.
 const socksHandshakeTimeout = 30 * time.Second
 
+// maxSocksConns bounds accepted-but-unfinished SOCKS connections so a local
+// port scanner cannot exhaust file descriptors or goroutines.
+const maxSocksConns = 256
+
 type socksServer struct {
 	ln       net.Listener
 	node     *Node
@@ -27,6 +31,7 @@ type socksServer struct {
 	wg       sync.WaitGroup
 	mu       sync.Mutex
 	closed   bool
+	conns    map[net.Conn]struct{}
 }
 
 // StartSocks5 starts a local SOCKS5 proxy on 127.0.0.1:listenPort.
@@ -62,7 +67,7 @@ func (n *Node) startSocks5Inner(listenPort int, username, password string) (int,
 		n.mu.Unlock()
 		return 0, bridgeErr(CodeListenFail, "socks listen", err)
 	}
-	s := &socksServer{ln: ln, node: n, username: username, password: password}
+	s := &socksServer{ln: ln, node: n, username: username, password: password, conns: make(map[net.Conn]struct{})}
 	n.socks = s
 	n.wantSocks = true
 	n.wantSocksPort = ln.Addr().(*net.TCPAddr).Port
@@ -96,10 +101,35 @@ func (s *socksServer) Close() {
 	}
 	s.closed = true
 	ln := s.ln
+	conns := make([]net.Conn, 0, len(s.conns))
+	for c := range s.conns {
+		conns = append(conns, c)
+	}
 	s.mu.Unlock()
 	if ln != nil {
 		ln.Close()
 	}
+	for _, c := range conns {
+		_ = c.Close()
+	}
+}
+
+func (s *socksServer) track(c net.Conn) bool {
+	s.mu.Lock()
+	if s.closed || len(s.conns) >= maxSocksConns {
+		s.mu.Unlock()
+		_ = c.Close()
+		return false
+	}
+	s.conns[c] = struct{}{}
+	s.mu.Unlock()
+	return true
+}
+
+func (s *socksServer) untrack(c net.Conn) {
+	s.mu.Lock()
+	delete(s.conns, c)
+	s.mu.Unlock()
 }
 
 func (s *socksServer) serve() {
@@ -144,6 +174,10 @@ func (s *socksServer) serve() {
 }
 
 func (s *socksServer) handle(c net.Conn) {
+	if !s.track(c) {
+		return
+	}
+	defer s.untrack(c)
 	defer c.Close()
 	// Wrap once at the entry point: handshake reads are capped by the
 	// handshake timeout, writes get the write deadline, and the forwarding
@@ -265,6 +299,15 @@ func (s *socksServer) handle(c net.Conn) {
 		return
 	}
 	host = resolved
+	// Same target gate as the HTTP proxy: without an exit node the listener
+	// must not become public egress. Reject with "not allowed by ruleset".
+	if perr := s.node.checkProxyTarget(resolved); perr != nil {
+		if s.node != nil {
+			s.node.logf("socks5: target %s denied: %v", host, perr)
+		}
+		cd.Write([]byte{5, 2, 0, 1, 0, 0, 0, 0, 0, 0})
+		return
+	}
 	target, err := s.node.Dial(host, port, 15000)
 	if err != nil {
 		if s.node != nil {
@@ -290,6 +333,15 @@ type bufferedConn struct {
 }
 
 func (c *bufferedConn) Read(p []byte) (int, error) { return c.r.Read(p) }
+
+// CloseWrite propagates a graceful half-close through the wrapper to the
+// underlying conn when it supports one; see deadlineConn.CloseWrite.
+func (c *bufferedConn) CloseWrite() error {
+	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return errCloseWriteUnsupported
+}
 
 // negotiateMethod selects the SOCKS5 auth method to use. It returns 0
 // (no auth), 2 (user/pass) or 0xFF when no acceptable method is offered.
@@ -319,9 +371,22 @@ func pipeBoth(a, b net.Conn) {
 			done <- struct{}{}
 		}()
 		_, _ = io.Copy(dst, src)
+		// Either direction finished: signal EOF to the peer when the
+		// conn supports a graceful half-close, so a client that shut
+		// down its write side still receives the pending response and
+		// the peer's close propagates. Error paths end the same way —
+		// the deadlineConn idle windows bound a stalled peer.
+		if cw, ok := dst.(interface{ CloseWrite() error }); ok {
+			_ = cw.CloseWrite()
+		}
 	}
 	go cp(a, b)
 	go cp(b, a)
 	<-done
 	<-done
+	// Both directions finished: release the sockets. A tunnel that was
+	// half-closed on both ends has nothing left to move, and an errored
+	// one must not linger until the idle timeout.
+	_ = a.Close()
+	_ = b.Close()
 }

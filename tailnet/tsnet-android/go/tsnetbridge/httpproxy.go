@@ -277,8 +277,6 @@ func (s *httpProxyServer) handleHTTP(c *deadlineConn, req *http.Request, br *buf
 	out.RequestURI = ""
 	out.URL.Scheme = ""
 	out.URL.Host = ""
-	out.Header.Del("Proxy-Connection")
-	out.Header.Del("Proxy-Authorization")
 	if out.Host == "" {
 		out.Host = host
 		if port != "80" {
@@ -289,8 +287,8 @@ func (s *httpProxyServer) handleHTTP(c *deadlineConn, req *http.Request, br *buf
 		out.Close = false
 	} else {
 		out.Close = true
-		out.Header.Del("Connection")
 	}
+	stripHopByHop(out.Header, upgrade)
 	if err := out.Write(td); err != nil {
 		if s.node != nil {
 			s.node.logf("http proxy: write %s:%s failed: %v", host, port, err)
@@ -298,8 +296,27 @@ func (s *httpProxyServer) handleHTTP(c *deadlineConn, req *http.Request, br *buf
 		return
 	}
 	tr := bufio.NewReader(td)
+	// readFinalResponse discards 1xx interim responses (e.g. "100 Continue"
+	// from an origin honoring Expect) so they are never forwarded to the
+	// client as if they were final; 101 is a legitimate final response for
+	// the upgrade path and is returned as-is.
+	readFinalResponse := func() (*http.Response, error) {
+		for {
+			resp, rerr := http.ReadResponse(tr, out)
+			if rerr != nil {
+				return nil, rerr
+			}
+			if resp.StatusCode >= 100 && resp.StatusCode < 200 &&
+				resp.StatusCode != http.StatusSwitchingProtocols {
+				_, _ = io.Copy(io.Discard, resp.Body)
+				_ = resp.Body.Close()
+				continue
+			}
+			return resp, nil
+		}
+	}
 	if upgrade {
-		resp, rerr := http.ReadResponse(tr, out)
+		resp, rerr := readFinalResponse()
 		if rerr != nil {
 			if s.node != nil {
 				s.node.logf("http proxy: upgrade response %s:%s failed: %v", host, port, rerr)
@@ -319,7 +336,7 @@ func (s *httpProxyServer) handleHTTP(c *deadlineConn, req *http.Request, br *buf
 		pipeBoth(&bufferedConn{Conn: c, r: br}, &bufferedConn{Conn: td, r: tr})
 		return
 	}
-	resp, rerr := http.ReadResponse(tr, out)
+	resp, rerr := readFinalResponse()
 	if rerr != nil {
 		if s.node != nil {
 			s.node.logf("http proxy: response %s:%s failed: %v", host, port, rerr)
@@ -349,6 +366,32 @@ func (s *httpProxyServer) dialTarget(host, port string) (*Conn, error) {
 		return nil, perr
 	}
 	return s.node.Dial(resolved, portNum, 15000)
+}
+
+// stripHopByHop removes headers a proxy must not forward: every token named
+// in the Connection header, the Connection header itself, and the other
+// standard hop-by-hop fields. An upgrade request keeps Connection/Upgrade so
+// the 101 handshake stays intact.
+func stripHopByHop(h http.Header, upgrade bool) {
+	for _, list := range h.Values("Connection") {
+		for _, token := range strings.Split(list, ",") {
+			token = strings.TrimSpace(token)
+			if token == "" {
+				continue
+			}
+			if upgrade && strings.EqualFold(token, "upgrade") {
+				continue
+			}
+			h.Del(token)
+		}
+	}
+	h.Del("Proxy-Connection")
+	h.Del("Proxy-Authorization")
+	h.Del("TE")
+	h.Del("Trailer")
+	if !upgrade {
+		h.Del("Connection")
+	}
 }
 
 func (s *httpProxyServer) logDialError(method, host, port string, err error) {

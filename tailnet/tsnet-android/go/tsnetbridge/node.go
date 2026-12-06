@@ -718,20 +718,25 @@ func (n *Node) AcceptRoutes() bool {
 
 // SetExitNode selects an exit node by its stable node ID. An empty ID clears
 // the selection. The value is persisted for the next Start; when running it
-// is applied immediately through LocalAPI.
+// is applied immediately through LocalAPI. The proxy-target gate flag flips
+// only after the live prefs commit succeeds, so a failed switch cannot leave
+// the filter out of sync with the actual routing.
 func (n *Node) SetExitNode(stableID string) error {
 	id := strings.TrimSpace(stableID)
+	mp := &ipn.MaskedPrefs{
+		Prefs:         ipn.Prefs{ExitNodeID: tailcfg.StableNodeID(id)},
+		ExitNodeIDSet: true,
+	}
+	if err := n.editLivePrefs(mp); err != nil {
+		return err
+	}
 	n.mu.Lock()
 	n.exitNodeID = id
 	// An empty ID clears the selection; exitNodeSet must follow so the
 	// proxy-target filter stops exempting dials after the exit node is off.
 	n.exitNodeSet = id != ""
 	n.mu.Unlock()
-	mp := &ipn.MaskedPrefs{
-		Prefs:         ipn.Prefs{ExitNodeID: tailcfg.StableNodeID(id)},
-		ExitNodeIDSet: true,
-	}
-	return n.editLivePrefs(mp)
+	return nil
 }
 
 // SetWatcherInterval adjusts the liveness-poll cadence of the reconnect
@@ -1370,11 +1375,21 @@ func (n *Node) dialCtx() context.Context {
 }
 
 // Conn is a gomobile-friendly wrapper around net.Conn.
+//
+// Reads and writes serialize independently: a blocked Read never pins the
+// lock that Write, the deadline setters, or Close need, so full-duplex use
+// from different goroutines cannot deadlock. Close still unblocks in-flight
+// reads/writes through the underlying conn. A read whose caller never set an
+// explicit read deadline gets a rolling idle window so a silent peer cannot
+// hang a reader forever.
 type Conn struct {
-	mu     sync.Mutex
-	c      net.Conn
-	cancel context.CancelFunc
-	logf   func(format string, args ...any)
+	handleMu        sync.Mutex // guards c, cancel, readDeadlineSet
+	readMu          sync.Mutex // serializes reads only
+	writeMu         sync.Mutex // serializes writes only
+	c               net.Conn
+	cancel          context.CancelFunc
+	logf            func(format string, args ...any)
+	readDeadlineSet bool
 }
 
 func (c *Conn) guard(what string) func() {
@@ -1390,38 +1405,50 @@ func (c *Conn) guard(what string) func() {
 // Read reads up to len(buf) bytes. Returns number read; error on EOF/failure.
 func (c *Conn) Read(buf []byte) (n int, err error) {
 	defer c.guard("read")()
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.c == nil {
+	c.readMu.Lock()
+	defer c.readMu.Unlock()
+	// Re-check the deadline flag under readMu: a concurrent explicit
+	// SetReadDeadline between the first snapshot and here must not be
+	// clobbered by the rolling idle window.
+	c.handleMu.Lock()
+	con, explicitDeadline := c.c, c.readDeadlineSet
+	c.handleMu.Unlock()
+	if con == nil {
 		return 0, errors.New("tsnetbridge: conn closed")
 	}
-	return c.c.Read(buf)
+	if !explicitDeadline {
+		_ = con.SetReadDeadline(time.Now().Add(defaultConnReadIdle))
+	}
+	return con.Read(buf)
 }
 
 // Write writes all of buf.
 func (c *Conn) Write(buf []byte) (n int, err error) {
 	defer c.guard("write")()
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.c == nil {
+	c.handleMu.Lock()
+	con := c.c
+	c.handleMu.Unlock()
+	if con == nil {
 		return 0, errors.New("tsnetbridge: conn closed")
 	}
-	return c.c.Write(buf)
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	return con.Write(buf)
 }
 
 // raw returns the underlying net.Conn for in-process piping (SOCKS5,
 // port-forward). Not part of the gomobile API surface.
 func (c *Conn) raw() net.Conn {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.handleMu.Lock()
+	defer c.handleMu.Unlock()
 	return c.c
 }
 
 // Close releases the connection.
 func (c *Conn) Close() (err error) {
 	defer c.guard("close")()
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.handleMu.Lock()
+	defer c.handleMu.Unlock()
 	if c.c == nil {
 		return nil
 	}
@@ -1455,36 +1482,42 @@ func (n *Node) RestartForTest() error {
 	return n.restartNode()
 }
 
-// SetReadDeadline sets the read deadline on the connection handle.
+// SetReadDeadline sets the read deadline on the connection handle. An
+// explicit deadline disables the rolling default read idle window; clearing
+// it with the zero time re-enables the window.
 func (c *Conn) SetReadDeadline(t time.Time) (err error) {
 	defer c.guard("set-read-deadline")()
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.handleMu.Lock()
+	defer c.handleMu.Unlock()
 	if c.c == nil {
 		return errors.New("tsnetbridge: conn closed")
 	}
+	c.readDeadlineSet = !t.IsZero()
 	return c.c.SetReadDeadline(t)
 }
 
-// SetWriteDeadline sets the write deadline on the connection handle.
+// SetWriteDeadline sets the write deadline on the handle.
 func (c *Conn) SetWriteDeadline(t time.Time) (err error) {
 	defer c.guard("set-write-deadline")()
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.handleMu.Lock()
+	defer c.handleMu.Unlock()
 	if c.c == nil {
 		return errors.New("tsnetbridge: conn closed")
 	}
 	return c.c.SetWriteDeadline(t)
 }
 
-// SetDeadline sets both read and write deadlines on the handle.
+// SetDeadline sets both read and write deadlines on the handle. An explicit
+// read deadline disables the rolling default read idle window; the zero time
+// re-enables it.
 func (c *Conn) SetDeadline(t time.Time) (err error) {
 	defer c.guard("set-deadline")()
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.handleMu.Lock()
+	defer c.handleMu.Unlock()
 	if c.c == nil {
 		return errors.New("tsnetbridge: conn closed")
 	}
+	c.readDeadlineSet = !t.IsZero()
 	return c.c.SetDeadline(t)
 }
 
