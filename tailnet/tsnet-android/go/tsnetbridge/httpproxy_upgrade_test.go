@@ -43,7 +43,7 @@ func TestHTTPProxyWebSocketUpgrade(t *testing.T) {
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(5 * time.Second))
 	fmt.Fprintf(c, "GET http://upgrade.test/ HTTP/1.1\r\nHost: upgrade.test\r\n"+
-		"Upgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+		"Origin: http://100.64.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
 	br := bufio.NewReader(c)
 	statusLine, err := br.ReadString('\n')
 	if err != nil {

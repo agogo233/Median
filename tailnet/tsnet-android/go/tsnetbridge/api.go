@@ -62,6 +62,7 @@ func SetAcceptRoutes(enabled bool) error { return Default().SetAcceptRoutes(enab
 func AcceptRoutes() bool                 { return Default().AcceptRoutes() }
 func SetExitNode(stableID string) error  { return Default().SetExitNode(stableID) }
 func SetWatcherInterval(ms int)          { Default().SetWatcherInterval(ms) }
+func SetProxyOriginToken(token string)   { Default().SetProxyOriginToken(token) }
 func GetDNSConfig() (string, error)      { return Default().GetDNSConfig() }
 func ListExitNodes() (string, error)     { return Default().ListExitNodes() }
 func QueryDNS(name, queryType string) (string, error) {

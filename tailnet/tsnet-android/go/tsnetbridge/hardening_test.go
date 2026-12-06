@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 )
@@ -121,7 +122,7 @@ func TestHTTPProxySkips1xxInterim(t *testing.T) {
 	}
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(5 * time.Second))
-	req := "GET http://upstream.test/hello HTTP/1.1\r\nHost: upstream.test\r\nExpect: 100-continue\r\n\r\n"
+	req := "GET http://upstream.test/hello HTTP/1.1\r\nHost: upstream.test\r\nOrigin: http://100.64.0.1\r\nExpect: 100-continue\r\n\r\n"
 	if _, err := c.Write([]byte(req)); err != nil {
 		t.Fatal(err)
 	}
@@ -335,5 +336,83 @@ func TestSocks5ConnectionCap(t *testing.T) {
 	}
 	if closedFast == 0 {
 		t.Fatal("connections beyond the cap were never closed")
+	}
+}
+
+// TestHTTPProxyOriginPolicy proves plain HTTP forwarding is limited to
+// internal page origins, browser navigation, or the app's session token; a
+// public page (including one suppressing Referer) cannot borrow the proxy.
+func TestHTTPProxyOriginPolicy(t *testing.T) {
+	var (
+		mu         sync.Mutex
+		seenTokens []string
+	)
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seenTokens = append(seenTokens, r.Header.Get(proxyOriginTokenHeader))
+		mu.Unlock()
+		io.WriteString(w, "ok")
+	}))
+	defer origin.Close()
+	n := NewNodeForTest(origin.Listener.Addr().(*net.TCPAddr).Port)
+	n.SetProxyOriginToken("session-token")
+	port, err := n.StartHTTPProxy(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.StopHTTPProxy()
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+
+	statusFor := func(headers string) int {
+		t.Helper()
+		c, err := net.Dial("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		c.SetDeadline(time.Now().Add(5 * time.Second))
+		request := "GET http://origin.test/ HTTP/1.1\r\nHost: origin.test\r\n" + headers + "\r\n"
+		if _, err := io.WriteString(c, request); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return resp.StatusCode
+	}
+
+	t.Run("app token is accepted and stripped before upstream", func(t *testing.T) {
+		if got := statusFor("X-Median-Tailnet-Internal: session-token\r\n"); got != http.StatusOK {
+			t.Fatalf("status = %d, want %d", got, http.StatusOK)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		for _, token := range seenTokens {
+			if token != "" {
+				t.Fatalf("upstream received the origin token %q; it must be stripped", token)
+			}
+		}
+	})
+
+	cases := []struct {
+		name    string
+		headers string
+		want    int
+	}{
+		{"internal origin", "Origin: http://100.64.0.1\r\n", http.StatusOK},
+		{"browser navigation", "Sec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\n", http.StatusOK},
+		{"no origin at all", "", http.StatusForbidden},
+		{"public referer", "Referer: http://public.example/page\r\n", http.StatusForbidden},
+		{"wrong token", "X-Median-Tailnet-Internal: guessed\r\n", http.StatusForbidden},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := statusFor(tc.headers); got != tc.want {
+				t.Fatalf("status = %d, want %d", got, tc.want)
+			}
+		})
 	}
 }

@@ -141,6 +141,11 @@ type Node struct {
 	// without a fresh Status() call on every dial.
 	subnetRoutes []*net.IPNet
 
+	// proxyOriginToken authenticates app-originated plain HTTP proxy requests
+	// that carry no Origin/Referer; WebView pages cannot learn this per-session
+	// value. Set by the Android controller before the proxy starts.
+	proxyOriginToken string
+
 	// watcherInterval is the liveness-poll cadence of the reconnect watcher;
 	// adjustable by the app for background battery relief.
 	watcherInterval time.Duration
@@ -150,6 +155,14 @@ var defaultNode = &Node{state: StateIdle, acceptRoutes: true}
 
 // Default returns the process-wide singleton node.
 func Default() *Node { return defaultNode }
+
+// SetProxyOriginToken publishes the per-session token attached by the app to
+// its own proxied requests. An empty token disables that path.
+func (n *Node) SetProxyOriginToken(token string) {
+	n.mu.Lock()
+	n.proxyOriginToken = token
+	n.mu.Unlock()
+}
 
 func (n *Node) setState(s string) {
 	n.mu.Lock()
@@ -1118,7 +1131,6 @@ func (n *Node) resolveForProxy(host string) (string, error) {
 func (n *Node) checkProxyTarget(resolved string) error {
 	n.mu.Lock()
 	exitSet := n.exitNodeSet
-	routes := n.subnetRoutes
 	override := n.dialOverride != nil
 	n.mu.Unlock()
 	if exitSet || override {
@@ -1128,22 +1140,36 @@ func (n *Node) checkProxyTarget(resolved string) error {
 	if ip == nil {
 		return bridgeErr(CodeBadParam, "proxy target is not an IP address", nil)
 	}
-	if isTailnetTargetIP(ip, routes) {
+	if n.isTailnetTargetIP(ip) {
 		return nil
 	}
 	return bridgeErr(CodeAccessDenied, "proxy target is not in the tailnet (exit node not enabled)", nil)
 }
 
-// tailnetTargetRanges are the address families reachable through the tsnet
-// node without an exit node: Tailscale CGNAT/ULA plus the private ranges
-// subnet routers and split DNS can serve.
+// isTailnetTargetIP classifies an address without the exit-node/override
+// exemptions, so it can also decide whether a request origin is internal.
+func (n *Node) isTailnetTargetIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	n.mu.Lock()
+	routes := append([]*net.IPNet(nil), n.subnetRoutes...)
+	n.mu.Unlock()
+	return isTailnetTargetIP(ip, routes)
+}
+
+// tailnetTargetRanges are the address families always reachable through the
+// tsnet node without an exit node: Tailscale CGNAT and ULA. Private ranges are
+// only reachable when a matching shared-subnet route is actually advertised.
 var tailnetTargetRanges = []*net.IPNet{
 	mustCIDR("100.64.0.0/10"),
 	mustCIDR("fd7a:115c:a1e0::/48"),
+}
+
+var privateTailnetRanges = []*net.IPNet{
 	mustCIDR("10.0.0.0/8"),
 	mustCIDR("172.16.0.0/12"),
 	mustCIDR("192.168.0.0/16"),
-	mustCIDR("169.254.0.0/16"),
 	mustCIDR("fc00::/7"),
 }
 
@@ -1160,6 +1186,16 @@ func isTailnetTargetIP(ip net.IP, extra []*net.IPNet) bool {
 		if ipNet.Contains(ip) {
 			return true
 		}
+	}
+	private := false
+	for _, ipNet := range privateTailnetRanges {
+		if ipNet.Contains(ip) {
+			private = true
+			break
+		}
+	}
+	if !private {
+		return false
 	}
 	for _, ipNet := range extra {
 		if ipNet != nil && ipNet.Contains(ip) {

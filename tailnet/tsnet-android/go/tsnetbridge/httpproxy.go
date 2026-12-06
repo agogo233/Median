@@ -2,16 +2,20 @@ package tsnetbridge
 
 import (
 	"bufio"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
+
+const proxyOriginTokenHeader = "X-Median-Tailnet-Internal"
 
 // httpProxyServer is a minimal HTTP proxy bound to a caller-selected loopback
 // address. WebView's androidx.webkit ProxyConfig only supports HTTP proxies
@@ -250,12 +254,83 @@ func (s *httpProxyServer) handleConnect(c *deadlineConn, req *http.Request, br *
 	pipeBoth(&bufferedConn{Conn: c, r: br}, newDeadlineConn(target.raw(), proxyWriteTimeout, proxyIdleTimeout))
 }
 
+// proxyOriginHost extracts the host from an Origin or Referer value without
+// trusting path or userinfo. A bare host:port is accepted as well.
+func proxyOriginHost(raw string) string {
+	value := strings.TrimSpace(raw)
+	if value == "" || value == "null" {
+		return ""
+	}
+	if strings.Contains(value, "://") {
+		u, err := url.Parse(value)
+		if err != nil {
+			return ""
+		}
+		return strings.Trim(u.Hostname(), "[]")
+	}
+	if host, _, err := net.SplitHostPort(value); err == nil {
+		return strings.Trim(host, "[]")
+	}
+	return strings.Trim(value, "[]")
+}
+
+// authorizeProxyHTTP gates absolute-form requests by their page origin so a
+// public page cannot borrow the proxy to reach tailnet-only services. The
+// app's per-session token covers app-originated requests with no page origin;
+// browser-controlled fetch metadata covers address-bar navigation. CONNECT is
+// handled separately and has no page-origin information.
+func (n *Node) authorizeProxyHTTP(req *http.Request) bool {
+	if n == nil {
+		return false
+	}
+	n.mu.Lock()
+	token := n.proxyOriginToken
+	n.mu.Unlock()
+	if token != "" && subtle.ConstantTimeCompare(
+		[]byte(req.Header.Get(proxyOriginTokenHeader)), []byte(token)) == 1 {
+		return true
+	}
+	if strings.EqualFold(req.Header.Get("Sec-Fetch-Mode"), "navigate") &&
+		strings.EqualFold(req.Header.Get("Sec-Fetch-Dest"), "document") {
+		return true
+	}
+	for _, key := range []string{"Origin", "Referer"} {
+		host := proxyOriginHost(req.Header.Get(key))
+		if host != "" && n.isInternalProxyOrigin(host) {
+			return true
+		}
+	}
+	return false
+}
+
+// isInternalProxyOrigin classifies an origin host independently of the
+// exit-node setting, using only tailnet address families and shared routes.
+func (n *Node) isInternalProxyOrigin(rawHost string) bool {
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(rawHost)), ".")
+	if host == "" || host == "ts.net" || strings.HasSuffix(host, ".ts.net") {
+		return false
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return n.isTailnetTargetIP(ip)
+	}
+	resolved, err := n.resolveForProxy(host)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(resolved)
+	return ip != nil && n.isTailnetTargetIP(ip)
+}
+
 // handleHTTP forwards absolute-form plain HTTP requests (WebView uses these
 // for http:// URLs) through the node. CONNECT is handled separately for
 // https://. The upstream request is forced to Connection: close so a
 // keep-alive origin cannot leave the one-shot proxy handler blocked after the
 // response body has been delivered; WebSocket upgrades keep the tunnel open.
 func (s *httpProxyServer) handleHTTP(c *deadlineConn, req *http.Request, br *bufio.Reader) {
+	if !s.node.authorizeProxyHTTP(req) {
+		writeProxyStatus(c, http.StatusForbidden)
+		return
+	}
 	host, port, err := httpTarget(req)
 	if err != nil {
 		writeProxyStatus(c, http.StatusBadRequest)
@@ -289,6 +364,10 @@ func (s *httpProxyServer) handleHTTP(c *deadlineConn, req *http.Request, br *buf
 		out.Close = true
 	}
 	stripHopByHop(out.Header, upgrade)
+	// The origin token is a local authorization marker: it must never reach
+	// the upstream target (a third party would learn it and could replay it
+	// against our own proxy until the session rotates).
+	out.Header.Del(proxyOriginTokenHeader)
 	if err := out.Write(td); err != nil {
 		if s.node != nil {
 			s.node.logf("http proxy: write %s:%s failed: %v", host, port, err)

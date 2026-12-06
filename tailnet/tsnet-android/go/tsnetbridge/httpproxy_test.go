@@ -141,7 +141,12 @@ func TestHTTPProxyPlain(t *testing.T) {
 		Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)},
 		Timeout:   5 * time.Second,
 	}
-	resp, err := client.Get("http://origin.test/plain")
+	req, err := http.NewRequest(http.MethodGet, "http://origin.test/plain", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Origin", "http://100.64.0.1")
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +165,7 @@ func TestHTTPProxyPlain(t *testing.T) {
 	}
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(5 * time.Second))
-	fmt.Fprintf(c, "GET https://secure.test/ HTTP/1.1\r\nHost: secure.test\r\n\r\n")
+	fmt.Fprintf(c, "GET https://secure.test/ HTTP/1.1\r\nHost: secure.test\r\nOrigin: http://100.64.0.1\r\n\r\n")
 	br := bufio.NewReader(c)
 	resp2, err := http.ReadResponse(br, &http.Request{Method: http.MethodGet})
 	if err != nil {

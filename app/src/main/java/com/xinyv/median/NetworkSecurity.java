@@ -19,10 +19,20 @@ import java.util.Locale;
 import java.util.Map;
 
 /** Shared URL, redirect and request-header policy for native HTTP clients. */
-final class NetworkSecurity {
+public final class NetworkSecurity {
     static final int MAX_REDIRECTS = 8;
+    private static volatile String tailnetProxyToken = "";
 
     private NetworkSecurity() {}
+
+    /** Publishes the per-session marker for requests sent through the local tailnet proxy. */
+    public static void setTailnetProxyToken(String token) {
+        tailnetProxyToken = token == null ? "" : token;
+    }
+
+    static String tailnetProxyToken() {
+        return tailnetProxyToken;
+    }
 
     static byte[] readBounded(InputStream input, int maxBytes, String sizeError) throws Exception {
         try {
@@ -133,6 +143,16 @@ final class NetworkSecurity {
                             (isForbiddenRequestHeader(header.getKey()) && !trustedCookie)) continue;
                     if (!sameOrigin(first, current) && isCredentialHeader(header.getKey())) continue;
                     connection.setRequestProperty(header.getKey(), header.getValue());
+                }
+                // Only tag plain-HTTP hops: those reach the proxy as absolute-form
+                // requests and are checked against the token. HTTPS rides a CONNECT
+                // tunnel, so a token header would reach the remote server inside the
+                // TLS stream instead of the proxy.
+                if (proxy != null && "http".equalsIgnoreCase(current.getProtocol())) {
+                    String token = tailnetProxyToken;
+                    if (token.length() > 0) {
+                        connection.setRequestProperty("X-Median-Tailnet-Internal", token);
+                    }
                 }
                 int status = connection.getResponseCode();
                 // Defense in depth only: this checks a fresh DNS answer, not the

@@ -8,10 +8,7 @@ import (
 
 func TestIsTailnetTargetIP(t *testing.T) {
 	allowed := []string{
-		"100.64.0.1", "100.127.255.254",
-		"10.0.0.1", "172.16.0.1", "172.31.255.254", "192.168.1.1",
-		"169.254.1.1",
-		"fd7a:115c:a1e0::1", "fd00::1",
+		"100.64.0.1", "100.127.255.254", "fd7a:115c:a1e0::1",
 	}
 	for _, ip := range allowed {
 		if !isTailnetTargetIP(net.ParseIP(ip), nil) {
@@ -21,11 +18,22 @@ func TestIsTailnetTargetIP(t *testing.T) {
 	rejected := []string{
 		"8.8.8.8", "1.1.1.1", "100.128.0.1", "172.32.0.1", "203.0.113.7",
 		"2001:4860:4860::8888", "fe80::1",
+		"10.0.0.1", "172.16.0.1", "192.168.1.1", "169.254.1.1", "169.254.169.254", "fd00::1",
 	}
 	for _, ip := range rejected {
 		if isTailnetTargetIP(net.ParseIP(ip), nil) {
 			t.Errorf("isTailnetTargetIP(%s) = true, want false", ip)
 		}
+	}
+	_, privateRoute, err := net.ParseCIDR("10.0.0.0/8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !isTailnetTargetIP(net.ParseIP("10.1.2.3"), []*net.IPNet{privateRoute}) {
+		t.Error("private range behind a shared route must be allowed")
+	}
+	if isTailnetTargetIP(net.ParseIP("192.168.1.1"), []*net.IPNet{privateRoute}) {
+		t.Error("private range outside shared routes must stay rejected")
 	}
 }
 
@@ -38,11 +46,25 @@ func TestCheckProxyTarget(t *testing.T) {
 	}
 
 	n := &Node{}
-	for _, ip := range []string{"100.64.0.1", "10.1.2.3", "192.168.1.10", "fd7a:115c:a1e0::1"} {
+	for _, ip := range []string{"100.64.0.1", "fd7a:115c:a1e0::1"} {
 		if err := n.checkProxyTarget(ip); err != nil {
 			t.Errorf("checkProxyTarget(%s) = %v, want nil", ip, err)
 		}
 	}
+	for _, ip := range []string{"8.8.8.8", "10.1.2.3", "192.168.1.10", "169.254.169.254"} {
+		if err := n.checkProxyTarget(ip); err == nil {
+			t.Errorf("checkProxyTarget(%s) = nil, want rejection", ip)
+		}
+	}
+	_, privateRoute, perr := net.ParseCIDR("10.0.0.0/8")
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	n.subnetRoutes = []*net.IPNet{privateRoute}
+	if err := n.checkProxyTarget("10.1.2.3"); err != nil {
+		t.Fatalf("shared route must allow private target: %v", err)
+	}
+	n.subnetRoutes = nil
 	err := n.checkProxyTarget("8.8.8.8")
 	if err == nil || errorCode(err) != CodeAccessDenied {
 		t.Fatalf("checkProxyTarget(8.8.8.8) = %v, want %s", err, CodeAccessDenied)

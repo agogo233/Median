@@ -9,6 +9,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.webkit.WebView;
 
+import com.xinyv.median.NetworkSecurity;
+
 import androidx.webkit.ProxyConfig;
 import androidx.webkit.ProxyController;
 import androidx.webkit.WebViewFeature;
@@ -24,6 +26,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadFactory;
+import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -327,6 +330,9 @@ final class TailnetController implements TailnetGateway {
             Tsnetbridge.setEphemeral(false);
             Tsnetbridge.setAcceptRoutes(snapshot.acceptRoutes);
             Tsnetbridge.setExitNode(snapshot.exitNode);
+            String originToken = UUID.randomUUID().toString().replace("-", "");
+            Tsnetbridge.setProxyOriginToken(originToken);
+            NetworkSecurity.setTailnetProxyToken(originToken);
             if (stopRequested) {
                 return;
             }
@@ -435,6 +441,8 @@ final class TailnetController implements TailnetGateway {
     }
 
     private void cleanupBridge() {
+        Tsnetbridge.setProxyOriginToken("");
+        NetworkSecurity.setTailnetProxyToken("");
         try {
             Tsnetbridge.stopHTTPProxy();
         } catch (RuntimeException | LinkageError ignored) {}
@@ -498,6 +506,12 @@ final class TailnetController implements TailnetGateway {
     }
 
     private void finishStopped() {
+        // Retire the session token first: a pending start() below must start
+        // from a clean slate even though the native stop already finished.
+        try {
+            Tsnetbridge.setProxyOriginToken("");
+        } catch (RuntimeException | LinkageError ignored) {}
+        NetworkSecurity.setTailnetProxyToken("");
         // Clear the snapshot before releasing `starting`; otherwise a new
         // start can publish a pending snapshot that this teardown then deletes.
         networkBridge.stop();

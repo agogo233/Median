@@ -29,6 +29,16 @@ public class NetworkSecurityTest {
         assertTrue(NetworkSecurity.isObviouslyLocalHost("127.0.0.1"));
     }
 
+    @Test public void tailnetProxyTokenIsPublishedAndCanBeCleared() {
+        NetworkSecurity.setTailnetProxyToken("session-token");
+        try {
+            assertEquals("session-token", NetworkSecurity.tailnetProxyToken());
+        } finally {
+            NetworkSecurity.setTailnetProxyToken(null);
+        }
+        assertEquals("", NetworkSecurity.tailnetProxyToken());
+    }
+
     @Test public void credentialsAndHeaderInjectionAreRejected() throws Exception {
         try {
             NetworkSecurity.parseHttpUrl("https://user:pass@example.com/");
