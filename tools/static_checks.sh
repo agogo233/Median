@@ -690,10 +690,10 @@ javac -encoding UTF-8 --release 17 -d "$TMP" \
 java -cp "$TMP" com.xinyv.median.HomePageConfigSelfTest
 java -cp "$TMP" com.xinyv.median.LogoMarkupSelfTest
 tools/tests/userscript_js_syntax_test.sh
-rg -Fq 'private static boolean isDefaultRoute(String cidr)' app/src/tailnet/java/com/xinyv/median/tailnet/TailnetController.java
-rg -Fq 'skipDefaultRoutes && isDefaultRoute(route)' app/src/tailnet/java/com/xinyv/median/tailnet/TailnetController.java
-rg -Fq '!isDefaultRoute(route)' app/src/tailnet/java/com/xinyv/median/tailnet/TailnetController.java
-rg -Fq 'routesContainDefault(routes)' app/src/tailnet/java/com/xinyv/median/tailnet/TailnetController.java
+rg -Fq 'static boolean isDefaultRoute(String cidr)' app/src/tailnet/java/com/xinyv/median/tailnet/TailnetProxyRules.java
+rg -Fq 'skipDefaultRoutes && TailnetProxyRules.isDefaultRoute(route)' app/src/tailnet/java/com/xinyv/median/tailnet/TailnetController.java
+rg -Fq '!isDefaultRoute(route)' app/src/tailnet/java/com/xinyv/median/tailnet/TailnetProxyRules.java
+rg -Fq 'TailnetProxyRules.routesContainDefault(routes)' app/src/tailnet/java/com/xinyv/median/tailnet/TailnetController.java
 rg -Fq 'private boolean isInternalPage(WebView source)' app/src/main/java/com/xinyv/median/MainActivity.java
 rg -Fq 'private boolean isRestrictedTarget(URL target)' app/src/main/java/com/xinyv/median/AdaptiveDownloadService.java
 rg -Fq 'gateway.isTailnetInternalHost(host)' app/src/main/java/com/xinyv/median/AdaptiveDownloadService.java

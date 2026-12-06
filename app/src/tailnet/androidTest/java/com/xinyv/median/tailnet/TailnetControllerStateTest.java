@@ -154,30 +154,24 @@ public final class TailnetControllerStateTest {
                 controller.shouldProxyHost("example.com"));
     }
 
-    @Test public void cidrMatchingFollowsPrefixBoundaries() throws Exception {
-        Method cidr = TailnetController.class.getDeclaredMethod(
-                "cidrContains", String.class, String.class);
-        cidr.setAccessible(true);
-        assertTrue((Boolean) cidr.invoke(null, "100.64.0.0/10", "100.64.0.1"));
-        assertTrue((Boolean) cidr.invoke(null, "100.64.0.0/10", "100.127.255.254"));
-        assertFalse((Boolean) cidr.invoke(null, "100.64.0.0/10", "100.128.0.1"));
-        assertTrue((Boolean) cidr.invoke(null, "10.0.0.0/8", "10.2.3.4"));
-        assertTrue((Boolean) cidr.invoke(null, "192.168.0.0/16", "192.168.1.1"));
-        assertFalse((Boolean) cidr.invoke(null, "10.0.0.0/8", "192.168.1.1"));
-        assertFalse((Boolean) cidr.invoke(null, "100.64.0.0/10", "::1"));
-        assertTrue((Boolean) cidr.invoke(null, "fd7a:115c:a1e0::/48", "fd7a:115c:a1e0::1"));
-        assertFalse((Boolean) cidr.invoke(null, "fd7a:115c:a1e0::/48", "fd7a:115c:a1e1::1"));
+    @Test public void cidrMatchingFollowsPrefixBoundaries() {
+        assertTrue(TailnetProxyRules.cidrContains("100.64.0.0/10", "100.64.0.1"));
+        assertTrue(TailnetProxyRules.cidrContains("100.64.0.0/10", "100.127.255.254"));
+        assertFalse(TailnetProxyRules.cidrContains("100.64.0.0/10", "100.128.0.1"));
+        assertTrue(TailnetProxyRules.cidrContains("10.0.0.0/8", "10.2.3.4"));
+        assertTrue(TailnetProxyRules.cidrContains("192.168.0.0/16", "192.168.1.1"));
+        assertFalse(TailnetProxyRules.cidrContains("10.0.0.0/8", "192.168.1.1"));
+        assertFalse(TailnetProxyRules.cidrContains("100.64.0.0/10", "::1"));
+        assertTrue(TailnetProxyRules.cidrContains("fd7a:115c:a1e0::/48", "fd7a:115c:a1e0::1"));
+        assertFalse(TailnetProxyRules.cidrContains("fd7a:115c:a1e0::/48", "fd7a:115c:a1e1::1"));
     }
 
-    @Test public void domainMatchingRejectsLookalikes() throws Exception {
-        Method match = TailnetController.class.getDeclaredMethod(
-                "domainMatches", String.class, String.class);
-        match.setAccessible(true);
-        assertTrue((Boolean) match.invoke(null, "nas.tailnet.example", "tailnet.example"));
-        assertTrue((Boolean) match.invoke(null, "tailnet.example", "*.tailnet.example"));
-        assertFalse((Boolean) match.invoke(null, "eviltailnet.example", "tailnet.example"));
-        assertFalse((Boolean) match.invoke(null, "nas.tailnet.example", "~tailnet.example"));
-        assertFalse((Boolean) match.invoke(null, "nas.tailnet.example", "tailnet.example/x"));
+    @Test public void domainMatchingRejectsLookalikes() {
+        assertTrue(TailnetProxyRules.domainMatches("nas.tailnet.example", "tailnet.example"));
+        assertTrue(TailnetProxyRules.domainMatches("tailnet.example", "*.tailnet.example"));
+        assertFalse(TailnetProxyRules.domainMatches("eviltailnet.example", "tailnet.example"));
+        assertFalse(TailnetProxyRules.domainMatches("nas.tailnet.example", "~tailnet.example"));
+        assertFalse(TailnetProxyRules.domainMatches("nas.tailnet.example", "tailnet.example/x"));
     }
 
     private static void set(Object target, String name, Object value) throws Exception {

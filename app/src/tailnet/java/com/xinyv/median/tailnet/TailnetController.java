@@ -18,9 +18,7 @@ import androidx.webkit.WebViewFeature;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.net.InetAddress;
 import java.util.Iterator;
-import java.util.Locale;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -667,8 +665,8 @@ final class TailnetController implements TailnetGateway {
      * when this returns true but {@link #isConnected()} is false.
      */
     @Override public boolean shouldProxyHost(String rawHost) {
-        String host = normalizeHost(rawHost);
-        if (host.length() == 0 || isLoopback(host)) return false;
+        String host = TailnetProxyRules.normalizeHost(rawHost);
+        if (host.length() == 0 || TailnetProxyRules.isLoopback(host)) return false;
         TailnetSettings current = settings;
         if (current.exitNode.length() > 0) return true;
         if (connected && (!dnsReady || !routesReady)) return true;
@@ -685,8 +683,8 @@ final class TailnetController implements TailnetGateway {
      * internal would let a public page reach Tailnet-only targets.
      */
     @Override public boolean isTailnetInternalHost(String rawHost) {
-        String host = normalizeHost(rawHost);
-        if (host.length() == 0 || isLoopback(host)) return false;
+        String host = TailnetProxyRules.normalizeHost(rawHost);
+        if (host.length() == 0 || TailnetProxyRules.isLoopback(host)) return false;
         if (host.equals("ts.net") || host.endsWith(".ts.net")) return false;
         Boolean internal = matchesTailnetRules(host, true);
         return internal != null && internal.booleanValue();
@@ -699,24 +697,24 @@ final class TailnetController implements TailnetGateway {
 
     private Boolean matchesTailnetRules(String host, boolean skipDefaultRoutes) {
         if (connected && host.indexOf('.') < 0 && host.indexOf(':') < 0) return true;
-        if (cidrContains("100.64.0.0/10", host)) return true;
-        if (cidrContains("fd7a:115c:a1e0::/48", host)) return true;
+        if (TailnetProxyRules.cidrContains("100.64.0.0/10", host)) return true;
+        if (TailnetProxyRules.cidrContains("fd7a:115c:a1e0::/48", host)) return true;
 
         if (dnsJson.length() > 0) {
             try {
                 JSONObject config = new JSONObject(dnsJson);
-                if (domainMatches(host, config.optString("magicDnsSuffix", ""))) return true;
+                if (TailnetProxyRules.domainMatches(host, config.optString("magicDnsSuffix", ""))) return true;
                 JSONArray search = config.optJSONArray("searchDomains");
                 if (search != null) {
                     for (int i = 0; i < search.length(); i++) {
-                        if (domainMatches(host, search.optString(i, ""))) return true;
+                        if (TailnetProxyRules.domainMatches(host, search.optString(i, ""))) return true;
                     }
                 }
                 JSONObject dnsRoutes = config.optJSONObject("routes");
                 if (dnsRoutes != null) {
                     Iterator<String> keys = dnsRoutes.keys();
                     while (keys.hasNext()) {
-                        if (domainMatches(host, keys.next())) return true;
+                        if (TailnetProxyRules.domainMatches(host, keys.next())) return true;
                     }
                 }
             } catch (Exception ignored) {
@@ -729,24 +727,15 @@ final class TailnetController implements TailnetGateway {
                 JSONArray routes = new JSONArray(routesJson);
                 for (int i = 0; i < routes.length(); i++) {
                     String route = routes.optString(i, "");
-                    if (!(skipDefaultRoutes && isDefaultRoute(route))
-                            && !(skipDefaultRoutes && isDefaultRouteHalf(route))
-                            && cidrContains(route, host)) return true;
+                    if (!(skipDefaultRoutes && TailnetProxyRules.isDefaultRoute(route))
+                            && !(skipDefaultRoutes && TailnetProxyRules.isDefaultRouteHalf(route))
+                            && TailnetProxyRules.cidrContains(route, host)) return true;
                 }
             } catch (Exception ignored) {
                 return null;
             }
         }
         return Boolean.FALSE;
-    }
-
-    private static String normalizeHost(String rawHost) {
-        String host = rawHost == null ? "" : rawHost.trim().toLowerCase(Locale.ROOT);
-        if (host.startsWith("[") && host.endsWith("]")) {
-            host = host.substring(1, host.length() - 1);
-        }
-        while (host.endsWith(".")) host = host.substring(0, host.length() - 1);
-        return host;
     }
 
     @Override public void attachWebView(WebView webView) {
@@ -864,7 +853,8 @@ final class TailnetController implements TailnetGateway {
             failProxy("当前 WebView 不支持代理覆盖（" + webViewProviderLabel() + "）");
             return;
         }
-        boolean allTraffic = exitNode.length() > 0 || !dnsOk || !routesOk || routesContainDefault(routes);
+        boolean allTraffic = exitNode.length() > 0 || !dnsOk || !routesOk
+                || TailnetProxyRules.routesContainDefault(routes);
         if (!allTraffic && !WebViewFeature.isFeatureSupported(
                 WebViewFeature.PROXY_OVERRIDE_REVERSE_BYPASS)) {
             allTraffic = true;
@@ -874,8 +864,8 @@ final class TailnetController implements TailnetGateway {
         builder.addProxyRule("http://" + host + ":" + port, ProxyConfig.MATCH_ALL_SCHEMES);
         if (!allTraffic) {
             builder.setReverseBypassEnabled(true);
-            boolean parsedDns = addTailnetBypassRules(builder, dns);
-            boolean parsedRoutes = addSubnetRoutes(builder, routes);
+            boolean parsedDns = TailnetProxyRules.addTailnetBypassRules(builder, dns);
+            boolean parsedRoutes = TailnetProxyRules.addSubnetRoutes(builder, routes);
             if (!parsedDns || !parsedRoutes) {
                 // A malformed/partial snapshot must not leave custom internal names direct.
                 allTraffic = true;
@@ -955,174 +945,6 @@ final class TailnetController implements TailnetGateway {
             // WebView may not have initialized its provider in this process.
             TailnetProxyState.clear(context);
         }
-    }
-
-    private static boolean addTailnetBypassRules(ProxyConfig.Builder builder, String json) {
-        if (json == null || json.length() == 0) return false;
-        try {
-            JSONObject config = new JSONObject(json);
-            // Single-label MagicDNS names are resolved by the tsnet peer table;
-            // Chromium otherwise sends them through the system resolver. Under
-            // reverse bypass, <local> must precede <-loopback> so localhost
-            // stays direct: later rules override earlier ones.
-            builder.addBypassRule("<local>");
-            builder.addBypassRule("<-loopback>");
-            addDomain(builder, config.optString("magicDnsSuffix", ""));
-            JSONArray search = config.optJSONArray("searchDomains");
-            if (search != null) {
-                for (int i = 0; i < search.length(); i++) addDomain(builder, search.optString(i, ""));
-            }
-            JSONObject routes = config.optJSONObject("routes");
-            if (routes != null) {
-                Iterator<String> keys = routes.keys();
-                while (keys.hasNext()) addDomain(builder, keys.next());
-            }
-            return true;
-        } catch (Exception ignored) {
-            return false;
-        }
-    }
-
-    private static boolean addSubnetRoutes(ProxyConfig.Builder builder, String json) {
-        if (json == null || json.length() == 0) return false;
-        try {
-            JSONArray routes = new JSONArray(json);
-            for (int i = 0; i < routes.length(); i++) {
-                String route = routes.optString(i, "").trim();
-                if (route.length() > 0 && route.indexOf('/') > 0 && !isDefaultRoute(route))
-                    builder.addBypassRule(route);
-            }
-            return true;
-        } catch (Exception ignored) {
-            return false;
-        }
-    }
-
-    private static boolean domainMatches(String host, String raw) {
-        String domain = raw == null ? "" : raw.trim().toLowerCase(Locale.ROOT);
-        while (domain.startsWith(".")) domain = domain.substring(1);
-        while (domain.endsWith(".")) domain = domain.substring(0, domain.length() - 1);
-        if (domain.startsWith("*.")) domain = domain.substring(2);
-        if (domain.length() == 0 || domain.startsWith("~") || domain.indexOf('/') >= 0
-                || domain.indexOf(' ') >= 0) return false;
-        return host.equals(domain) || host.endsWith("." + domain);
-    }
-
-    private static boolean routesContainDefault(String json) {
-        if (json == null || json.length() == 0) return false;
-        try {
-            JSONArray routes = new JSONArray(json);
-            boolean lowerV4 = false;
-            boolean upperV4 = false;
-            boolean lowerV6 = false;
-            boolean upperV6 = false;
-            for (int i = 0; i < routes.length(); i++) {
-                String route = routes.optString(i, "").trim().toLowerCase(Locale.ROOT);
-                if (isDefaultRoute(route)) return true;
-                if (isDefaultRouteHalf(route)) {
-                    if (route.equals("0.0.0.0/1")) lowerV4 = true;
-                    else if (route.equals("128.0.0.0/1")) upperV4 = true;
-                    else if (route.equals("::/1")) lowerV6 = true;
-                    else if (route.equals("8000::/1")) upperV6 = true;
-                }
-            }
-            return (lowerV4 && upperV4) || (lowerV6 && upperV6);
-        } catch (Exception ignored) {
-            return false;
-        }
-    }
-
-    private static boolean isDefaultRoute(String cidr) {
-        if (cidr == null) return false;
-        int slash = cidr.indexOf('/');
-        if (slash <= 0) return false;
-        try { return Integer.parseInt(cidr.substring(slash + 1).trim()) == 0; }
-        catch (NumberFormatException ignored) { return false; }
-    }
-
-    private static boolean isDefaultRouteHalf(String cidr) {
-        if (cidr == null) return false;
-        String route = cidr.trim().toLowerCase(Locale.ROOT);
-        return route.equals("0.0.0.0/1") || route.equals("128.0.0.0/1")
-                || route.equals("::/1") || route.equals("8000::/1");
-    }
-
-    private static boolean cidrContains(String cidr, String host) {
-        if (cidr == null || host == null) return false;
-        String network = cidr.trim();
-        int slash = network.indexOf('/');
-        if (slash <= 0) return false;
-        String baseText = network.substring(0, slash).trim();
-        int prefix;
-        try {
-            prefix = Integer.parseInt(network.substring(slash + 1).trim());
-        } catch (NumberFormatException ignored) {
-            return false;
-        }
-        boolean ipv6Route = baseText.indexOf(':') >= 0;
-        boolean ipv6Host = host.indexOf(':') >= 0;
-        if (ipv6Route != ipv6Host) return false;
-        if (ipv6Route) {
-            return ipv6CidrContains(baseText, prefix, host);
-        }
-        long base = ipv4(baseText);
-        long target = ipv4(host);
-        if (base < 0 || target < 0 || prefix < 0 || prefix > 32) return false;
-        long mask = prefix == 0 ? 0L : (0xffffffffL << (32 - prefix)) & 0xffffffffL;
-        return (base & mask) == (target & mask);
-    }
-
-    private static boolean ipv6CidrContains(String baseText, int prefix, String host) {
-        if (prefix < 0 || prefix > 128) return false;
-        try {
-            byte[] base = InetAddress.getByName(baseText).getAddress();
-            byte[] target = InetAddress.getByName(host).getAddress();
-            if (base.length != 16 || target.length != 16) return false;
-            int full = prefix / 8;
-            int bits = prefix % 8;
-            for (int i = 0; i < full; i++) {
-                if (base[i] != target[i]) return false;
-            }
-            if (bits == 0) return true;
-            int mask = (0xff << (8 - bits)) & 0xff;
-            return (base[full] & mask) == (target[full] & mask);
-        } catch (Exception ignored) {
-            return false;
-        }
-    }
-
-    private static boolean isLoopback(String host) {
-        if (host.equals("localhost") || host.endsWith(".localhost")) return true;
-        if (host.equals("::1")) return true;
-        long ip = ipv4(host);
-        return ip >= 0 && (ip >>> 24) == 127L;
-    }
-
-    private static long ipv4(String raw) {
-        String[] parts = raw == null ? new String[0] : raw.split("\\.", -1);
-        if (parts.length != 4) return -1L;
-        long value = 0L;
-        for (String part : parts) {
-            int octet;
-            try {
-                octet = Integer.parseInt(part);
-            } catch (NumberFormatException ignored) {
-                return -1L;
-            }
-            if (octet < 0 || octet > 255) return -1L;
-            value = (value << 8) | octet;
-        }
-        return value;
-    }
-
-    private static void addDomain(ProxyConfig.Builder builder, String raw) {
-        String domain = raw == null ? "" : raw.trim().toLowerCase(Locale.ROOT);
-        while (domain.startsWith(".")) domain = domain.substring(1);
-        while (domain.endsWith(".")) domain = domain.substring(0, domain.length() - 1);
-        if (domain.length() == 0 || domain.indexOf('/') >= 0 || domain.indexOf(' ') >= 0) return;
-        if (domain.startsWith("~")) return;
-        if (!domain.startsWith("*.")) builder.addBypassRule(domain);
-        builder.addBypassRule(domain.startsWith("*.") ? domain : "*." + domain);
     }
 
     private static String randomLoopbackHost() {

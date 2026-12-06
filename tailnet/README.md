@@ -65,9 +65,9 @@ adb install -r median-tailnet-debug.apk
 
 仓库已禁用 GitHub Issues，延后改进以本节跟踪，已解决项移入"已解决"小节：
 
-- 结构：`TailnetController` 单类 1100+ 行，生命周期/多线程/策略耦合，建议拆出纯函数策略与 WebView 规则构建。
-
 ### 已解决
+
+- 结构：纯函数策略与 WebView 规则构建已拆出 `TailnetProxyRules`（CIDR/默认路由判定、域名/主机归一、bypass 规则与子网路由构建，全部无状态可单测）；`TailnetController` 仅保留节点生命周期/多线程编排并委托该纯策略模块。
 
 - 体验：连接态保存新配置（控制面/主机名/AuthKey）时自动 stop+start 重连——配置未变不触发，变更经既有 pendingStart 机制挂起重连，与并发 teardown/用户断开互不破坏。
 - 失败静默：`TailnetKeyStore.saveAuthKey`/`TailnetSettings.save` 返回写入结果；`TailnetController` 三个配置 setter 持久化失败时经 `setRuntimeError` 给出失败态反馈。
