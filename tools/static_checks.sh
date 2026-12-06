@@ -46,8 +46,9 @@ rg -Fq 'VERSION_CODE="${VERSION_CODE:-103}"' tools/build_500kb_apk.sh
 rg -Fq 'export VERSION_CODE="${VERSION_CODE:-103}"' tools/build_signed_update.sh
 rg -Fq "getOrElse('com.xinyv.median.compat')" app/build.gradle
 rg -q 'targetSdk 36' app/build.gradle
-if rg -n '^[[:space:]]*implementation[[:space:]]' app/build.gradle; then
+if rg -n '^[[:space:]]*(implementation|api|debugImplementation|runtimeOnly|compileOnly)[[:space:]]' app/build.gradle || rg -n "add\(['\"](implementation|api)['\"]" app/build.gradle; then
   echo 'Unexpected production runtime dependency found; the focused WebKit slice must remain self-contained.' >&2
+  echo 'compileOnly/runtimeOnly are only allowed through the add(...) form inside the medianTailnet gate.' >&2
   exit 1
 fi
 rg -Fq 'WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)' app/src/main/java/com/xinyv/median/MainActivity.java
