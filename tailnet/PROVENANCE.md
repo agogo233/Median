@@ -4,10 +4,15 @@
 
 ## 来源
 
-- 原始工作树：本地 `tsnet-android` 工作树（不记录本机路径，溯源以下方来源提交为准）
-- 来源提交：`e3b5ea2f52b0`
-- 提交时间：2026-11-26T08:45:35Z
+- 原始工作树：本地 `tsnet-android` 工作树（不记录本机路径）
+- 初始副本基线：`e3b5ea2f52b0`（2026-11-26T08:45:35Z）
 - 迁移日期：2026-11-27
+- 本地维护：该提交只是初始副本基线，不代表当前目录内容。迁移后 Median 侧在桥接层、代理门禁、连接超时、测试与环回夹具上持续本地修改，不回写原工作树；当前内容以本目录为准，不对应原工作树的任何单一提交。
+
+本地补丁清单（相对初始基线）：
+
+- 新增文件（9 个）：`LICENSE.tailscale`、`go/tsnetbridge/android_iface_fallback.go`、`deadline.go`、`deadline_test.go`、`dns_test.go`、`hardening_test.go`、`httpproxy_target_test.go`、`httpproxy_upgrade_test.go`、`proxy_target_test.go`
+- 修改文件（21 个）：`Makefile`、`README.md`、`android/library/build.gradle.kts`、`android/library/src/main/java/com/example/tsnetbridge/` 下三个 Kotlin 文件、`go/go.mod`、`go/tsnetbridge/` 下 `adapter.go`、`android_iface.go`、`android_network_test.go`、`api.go`、`bridge_test.go`、`errors.go`、`httpproxy.go`、`httpproxy_test.go`、`node.go`、`socks5.go`、`udp.go`、`watcher.go`、`tests/loopback/headscale.yaml`、`tests/loopback/main.go`
 
 ## 未复制内容
 
