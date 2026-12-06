@@ -26,7 +26,7 @@
 | 数据面自愈（watcher 式重启后 SOCKS/转发/UDP 句柄同端口/同 id 自动恢复） | ✅（loopback） |
 | 网络快照注入（JSON 接口快照 + 默认路由更新，解析单测） | ✅（单测） |
 | keyless 登录 URL 捕获 / 注册标记 / 15min 窗口 | ✅（单测；真机批准流程待验证） |
-| Go 单测 | ✅（40 组，含代理写/空闲截止、代理目标过滤、watcher 生命周期与 SetWatcherInterval、WebSocket 升级转发组） |
+| Go 单测 | ✅（46 组，含代理写/空闲截止、代理目标过滤（HTTP/SOCKS5/UDP）、SOCKS5 门禁与连接上限/隧道关闭、1xx 跳过、半关闭收敛、watcher 生命周期与 SetWatcherInterval、WebSocket 升级转发组） |
 | Android arm64 交叉编译 | ✅（`GOOS=android GOARCH=arm64`，~18MB 未裁剪） |
 
 ## 新增桥接 API（Median 控制器使用）
@@ -41,9 +41,9 @@ ListExitNodes()             // JSON: 可选 exit node 列表（selected/online �
 ListRoutes()                // JSON: primary 共享子网 CIDR 字符串数组
 ```
 
-普通 HTTP 转发会强制上游 `Connection: close`，避免 WebView 的 one-shot 代理连接在响应体读完后被 keep-alive 卡住；WebSocket Upgrade 保留双向管道。未选 exit node（`SetExitNode("")` 或默认）时代理只做目标门禁：仅放行 Tailnet 内网目标（CGNAT `100.64.0.0/10`、ULA `fd7a:115c:a1e0::/48`、私有 ULA `fc00::/7`、RFC1918、链路本地与缓存的共享子网 CIDR），公共 IP 返回 `E_ACCESS_DENIED`；选择 exit node 后全量放行，清除 exit node 立即恢复门禁（测试模式 `dialOverride` 豁免）。
+普通 HTTP 转发会强制上游 `Connection: close`，避免 WebView 的 one-shot 代理连接在响应体读完后被 keep-alive 卡住；WebSocket Upgrade 保留双向管道；上游的 1xx 中间响应（如 `100 Continue`）由代理消费，不会作为最终响应回传。未选 exit node（`SetExitNode("")` 或默认）时三条数据面（HTTP 代理、SOCKS5、UDP `SendTo`）统一做目标门禁：仅放行 Tailnet 内网目标（CGNAT `100.64.0.0/10`、ULA `fd7a:115c:a1e0::/48`、私有 ULA `fc00::/7`、RFC1918、链路本地与缓存的共享子网 CIDR），公共目标按规则拒绝；选择 exit node 后全量放行，清除 exit node 立即恢复门禁（`SetExitNode` 先提交路由偏好再翻转门禁标志，失败时两者保持一致；测试模式 `dialOverride` 豁免）。
 
-SOCKS5/HTTP 转发连接统一包一层 `deadlineConn`（`go/tsnetbridge/deadline.go`）：每次读设空闲截止、每次写设写截止，常量 `proxyWriteTimeout=60s`、`proxyIdleTimeout=120s`；协议握手（HTTP 响应头、SOCKS 握手）阶段收紧为 30s，进入转发后放宽到 120s。写截止防止对端停止读取时无限钉住转发协程，空闲截止自动关闭停滞隧道。
+SOCKS5/HTTP 转发连接统一包一层 `deadlineConn`（`go/tsnetbridge/deadline.go`）：每次读设空闲截止、每次写设写截止，常量 `proxyWriteTimeout=60s`、`proxyIdleTimeout=120s`；协议握手（HTTP 响应头、SOCKS 握手）阶段收紧为 30s，进入转发后放宽到 120s。写截止防止对端停止读取时无限钉住转发协程，空闲截止自动关闭停滞隧道。暴露给上层的 `Conn` 句柄读写锁分离（一个方向的阻塞读不再卡死写/关闭/设截止），未显式设读截止的读带 5 分钟滚动空闲窗口（`SetReadDeadline` 显式截止优先，清零恢复滚动窗口）。隧道单向结束后向对端传播半关闭（`CloseWrite`，不支持半关闭的连接回退为整条关闭），双向都结束后统一释放；SOCKS5 停止时关闭全部已建隧道，连接数上限 256（与 HTTP 代理一致）。
 
 ## 自愈与韧性设计
 
@@ -79,7 +79,7 @@ SOCKS5/HTTP 转发连接统一包一层 `deadlineConn`（`go/tsnetbridge/deadlin
 4. **Funnel 不可用**（tailscale#21719）：本库不使用 Funnel。
 5. **gomobile 类型限制**：不导出 `net.Conn` 本体，用句柄（`Conn`/`UDPSocket`）。
 6. **包体积**：tsnet 全量较重，建议 gomobile AAR 阶段再叠加 `ts_omit_*` 裁剪与 `-ldflags "-s -w"`。
-7. **代理门禁**：生产 SOCKS5 用 `TsnetProxy.startTokened()`（随机 token，仅本进程持有）；WebView 走 `startForWebView()`（HTTP 代理：https 用 CONNECT，http 用 absolute-form 普通请求；因为 androidx.webkit ProxyConfig 不支持 SOCKS）。HTTP 代理应绑定随机 127/8 地址 + 随机端口以降低扫描面；Android 普通应用共享 loopback，随机地址不是认证边界。未选 exit node 时 HTTP 代理另有目标门禁（`checkProxyTarget`）：仅放行 Tailnet 内网目标，公共 IP 被拒。
+7. **代理门禁**：生产 SOCKS5 用 `TsnetProxy.startTokened()`（随机 token，仅本进程持有）；WebView 走 `startForWebView()`（HTTP 代理：https 用 CONNECT，http 用 absolute-form 普通请求；因为 androidx.webkit ProxyConfig 不支持 SOCKS）。HTTP 代理应绑定随机 127/8 地址 + 随机端口以降低扫描面；Android 普通应用共享 loopback，随机地址不是认证边界。未选 exit node 时三条数据面（HTTP/SOCKS5/UDP）共用目标门禁（`checkProxyTarget`）：仅放行 Tailnet 内网目标，公共目标被拒；SOCKS5 无认证模式请仅在可信环境使用（无认证但同样受目标门禁约束）。
 8. **日志脱敏**：桥接层 `redact()` 统一遮蔽 auth key / URL 凭据 / 长 hex 密钥后再回调 `OnLog`；SOCKS 认证失败日志不回显用户名。
 9. **keyless + 临时节点**：临时节点离线即注销，keyless 首次注册后身份即失效、下次还要重新批准——不要同时开（demo 默认关）。
 
