@@ -4,6 +4,7 @@
 package com.xinyv.median.tailnet;
 
 import android.content.Context;
+import android.content.pm.PackageInfo;
 import android.os.Handler;
 import android.os.Looper;
 import android.webkit.WebView;
@@ -745,7 +746,7 @@ final class TailnetController implements TailnetGateway {
             return;
         }
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
-            failProxy("当前 WebView 不支持代理覆盖");
+            failProxy("当前 WebView 不支持代理覆盖（" + webViewProviderLabel() + "）");
             return;
         }
         boolean allTraffic = exitNode.length() > 0 || !dnsOk || !routesOk || routesContainDefault(routes);
@@ -812,6 +813,16 @@ final class TailnetController implements TailnetGateway {
     private void failProxy(String message) {
         setRuntimeError(message);
         stop();
+    }
+
+    /** Describes the active System WebView provider for error reporting. */
+    private static String webViewProviderLabel() {
+        try {
+            PackageInfo info = WebView.getCurrentWebViewPackage();
+            return info == null ? "provider 未知" : info.packageName + " " + info.versionName;
+        } catch (RuntimeException ignored) {
+            return "provider 未知";
+        }
     }
 
     private void clearProxy() {

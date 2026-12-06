@@ -16,6 +16,7 @@ public final class SupportLibReflectionUtil {
     public static volatile boolean throwOnStart;
     public static volatile CountDownLatch featureEntered;
     public static volatile CountDownLatch featureRelease;
+    public static volatile RuntimeException featureFailure;
     public static volatile Consumer<Consumer<BiConsumer<Integer, Object>>> success;
     public static volatile Consumer<Consumer<BiConsumer<Integer, Object>>> failure;
     public static volatile Map<Integer, Object> config;
@@ -36,6 +37,7 @@ public final class SupportLibReflectionUtil {
                     featureEntered.countDown();
                     if (!featureRelease.await(3, TimeUnit.SECONDS)) throw new AssertionError("feature gate timeout");
                 }
+                if (featureFailure != null) throw featureFailure;
                 return features;
             }
             if (method.getName().equals("startUpWebView")) {

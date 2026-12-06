@@ -23,6 +23,7 @@ import java.lang.reflect.Method;
 /** Minimal Chromium boundary used by Median for document-start and renderer darkening. */
 public final class WebViewGlueCommunicator {
     private static final String DOCUMENT_START = "DOCUMENT_START_SCRIPT:1";
+    private static final String PROXY_OVERRIDE = "PROXY_OVERRIDE:3";
     private static volatile WebViewProviderFactoryBoundaryInterface factory;
     private static volatile String[] features;
     private static volatile String state = "尚未加载";
@@ -112,6 +113,8 @@ public final class WebViewGlueCommunicator {
         return "System WebView: " + provider
                 + "\nGlue: " + (factory == null ? "不可用" : "可用")
                 + "\nDocument-start: " + (isFeatureSupported(DOCUMENT_START) ? "支持" : "不支持")
+                + "\n代理覆盖: " + (isFeatureSupported(PROXY_OVERRIDE) ? "支持" : "不支持")
+                + "\n特性数: " + (features == null ? "未加载（下次查询重试）" : String.valueOf(features.length))
                 + "\n注册验证: " + (registrationSucceeded ? "已成功" : "尚未成功")
                 + "\n状态: " + state;
     }
@@ -155,7 +158,6 @@ public final class WebViewGlueCommunicator {
         if (features != null) return;
         synchronized (WebViewGlueCommunicator.class) {
             if (features != null) return;
-            String[] loadedFeatures = new String[0];
             try {
                 ClassLoader loader;
                 if (startupLoader != null) loader = startupLoader;
@@ -170,19 +172,27 @@ public final class WebViewGlueCommunicator {
                         "org.chromium.support_lib_glue.SupportLibReflectionUtil", false, loader);
                 InvocationHandler handler = (InvocationHandler) glue
                         .getDeclaredMethod("createWebViewProviderFactory").invoke(null);
-                factory = BoundaryInterfaceReflectionUtil.castToSuppLibClass(
-                        WebViewProviderFactoryBoundaryInterface.class, handler);
-                String[] advertised = factory == null ? null : factory.getSupportedFeatures();
-                if (advertised != null) loadedFeatures = advertised;
-                state = factory == null ? "factory unavailable" : "ok";
+                WebViewProviderFactoryBoundaryInterface loaded =
+                        BoundaryInterfaceReflectionUtil.castToSuppLibClass(
+                                WebViewProviderFactoryBoundaryInterface.class, handler);
+                String[] advertised = loaded == null ? null : loaded.getSupportedFeatures();
+                if (advertised == null) advertised = new String[0];
+                // Publish factory and features together after discovery succeeds. A concurrent
+                // feature query must not observe a half-initialized factory as unsupported.
+                factory = loaded;
+                state = loaded == null ? "factory unavailable" : "ok";
+                features = advertised;
+            } catch (ClassNotFoundException error) {
+                // Upstream parity: a missing glue entry point means this provider ships no
+                // support-library features. Publish an empty table permanently.
+                state = error.getClass().getSimpleName();
+                features = new String[0];
             } catch (Exception error) {
+                // Transient or unexpected failure (provider init, reflection): keep features
+                // unpublished so the next query retries instead of caching a bogus result.
                 state = error.getClass().getSimpleName();
             } catch (LinkageError error) {
                 state = error.getClass().getSimpleName();
-            } finally {
-                // Publish readiness only after factory and feature discovery finish. A concurrent
-                // feature query must not observe a half-initialized factory as unsupported.
-                features = loadedFeatures;
             }
         }
     }

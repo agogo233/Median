@@ -46,6 +46,7 @@ public final class WebViewStartupCompatSelfTest {
         SupportLibReflectionUtil.throwOnStart = false;
         SupportLibReflectionUtil.featureEntered = null;
         SupportLibReflectionUtil.featureRelease = null;
+        SupportLibReflectionUtil.featureFailure = null;
         SupportLibReflectionUtil.success = null;
         SupportLibReflectionUtil.failure = null;
         SupportLibReflectionUtil.config = null;
@@ -130,7 +131,18 @@ public final class WebViewStartupCompatSelfTest {
         };
         Callback noGlue = start(); drain();
         check(noGlue.error == null && !noGlue.result.usedAsyncStartup(), "optional glue failure fallback");
+        check(!WebViewGlueCommunicator.isFeatureSupported("DOCUMENT_START_SCRIPT:1"), "missing glue entry unsupported");
+        WebView.loader = WebView.class.getClassLoader();
+        check(!WebViewGlueCommunicator.isFeatureSupported("DOCUMENT_START_SCRIPT:1"), "missing glue entry stays unsupported");
         done("missing optional support glue keeps framework fallback");
+
+        reset();
+        SupportLibReflectionUtil.features = new String[] { "PROXY_OVERRIDE:3" };
+        SupportLibReflectionUtil.featureFailure = new IllegalStateException("transient feature failure");
+        check(!WebViewGlueCommunicator.isFeatureSupported("PROXY_OVERRIDE:3"), "transient failure reports unsupported without caching");
+        SupportLibReflectionUtil.featureFailure = null;
+        check(WebViewGlueCommunicator.isFeatureSupported("PROXY_OVERRIDE:3"), "transient failure recovers on the next query");
+        done("transient feature failure retries without process restart");
 
         reset(); Callback racing = start();
         CountDownLatch go = new CountDownLatch(1);

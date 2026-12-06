@@ -25,7 +25,9 @@ public final class WebViewFeature {
             return Build.VERSION.SDK_INT >= 33 ||
                     WebViewGlueCommunicator.isFeatureSupported(ALGORITHMIC_DARKENING);
         if (PROXY_OVERRIDE.equals(feature))
-            return WebViewGlueCommunicator.isFeatureSupported(PROXY_OVERRIDE);
+            // The boundary protocol advertises versioned internal tokens; the public name alone
+            // never matches what Chromium's WebView glue publishes.
+            return WebViewGlueCommunicator.isFeatureSupported("PROXY_OVERRIDE:3");
         if (PROXY_OVERRIDE_REVERSE_BYPASS.equals(feature))
             return WebViewGlueCommunicator.isFeatureSupported(PROXY_OVERRIDE_REVERSE_BYPASS);
         throw new RuntimeException("Unknown feature " + feature);
