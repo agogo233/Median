@@ -271,14 +271,32 @@ final class TailnetController implements TailnetGateway {
 
     @Override public void setConnection(String hostname, String authKey, String controlUrl) {
         TailnetSettings next = settings.withConnection(hostname, authKey, controlUrl);
+        final boolean changed = !next.hostname.equals(settings.hostname)
+                || !next.authKey.equals(settings.authKey)
+                || !next.controlUrl.equals(settings.controlUrl);
         settings = next;
-        if (TailnetSettings.save(context, next)) {
-            synchronized (lock) {
-                stateText = connected || starting ? "配置已保存，重新连接后生效" : "未连接";
-                lastError = "";
-            }
-        } else {
+        if (!TailnetSettings.save(context, next)) {
             setRuntimeError("配置保存失败，重启后可能未生效");
+            return;
+        }
+        final boolean active;
+        synchronized (lock) {
+            active = connected || starting;
+            // A live connection keeps its status text: an unchanged save is
+            // invisible to the user, and a changed one flips to "正在断开…"
+            // through stop() anyway.
+            if (!connected) {
+                stateText = starting ? "配置已保存" : "未连接";
+            }
+            lastError = "";
+        }
+        if (changed && active) {
+            // The running node keeps its old settings until restarted. stop()
+            // followed by start() funnels through the existing pendingStart
+            // machinery, so a concurrent teardown or user stop is honored and
+            // the reconnect still lands with the fresh settings.
+            stop();
+            start();
         }
     }
 

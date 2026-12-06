@@ -79,6 +79,48 @@ public final class TailnetControllerStateTest {
         assertTrue(get(controller, "pendingStart"));
     }
 
+    @Test public void unchangedConnectionSettingsDoNotReconnect() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        TailnetController controller = new TailnetController(context);
+        set(controller, "connected", true);
+        set(controller, "settings",
+                new TailnetSettings("node", "tskey-abc", "https://control.example", true, ""));
+        // Re-saving the very same connection must not tear the live node
+        // down: the bridge keeps running and no stop is requested.
+        controller.setConnection("node", "tskey-abc", "https://control.example");
+        assertTrue("an unchanged save must keep the connection up",
+                get(controller, "connected"));
+        assertFalse("an unchanged save must not request a stop",
+                get(controller, "stopRequested"));
+        assertFalse("an unchanged save must not queue a reconnect",
+                get(controller, "pendingStart"));
+    }
+
+    @Test public void changedConnectionSettingsScheduleReconnect() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        TailnetController controller = new TailnetController(context);
+        set(controller, "connected", true);
+        set(controller, "settings",
+                new TailnetSettings("node", "tskey-old", "https://control.example", true, ""));
+        // A changed auth key must bounce the node so the fresh credential
+        // takes effect. Whether the async teardown has finished by the time
+        // we assert or not, the synchronous stop() inside setConnection has
+        // already handed the node over: it is no longer connected and a stop
+        // is in flight; the reconnect itself lands either through
+        // pendingStart (teardown still running) or through the queued
+        // start() (teardown already finished), both with the fresh settings.
+        controller.setConnection("node", "tskey-new", "https://control.example");
+        assertFalse("a changed save must hand the live connection over",
+                get(controller, "connected"));
+        assertTrue("a changed save must start the teardown",
+                get(controller, "stopRequested"));
+        // Drain and discard the queued teardown/reconnect work so no
+        // fake-credential node start (and its ~60s network attempt) lingers
+        // into the other cases in this class.
+        ((java.util.concurrent.ExecutorService) getObject(controller, "worker"))
+                .shutdownNow();
+    }
+
     @Test public void proxySnapshotExpiresPastTtl() throws Exception {
         Context context = ApplicationProvider.getApplicationContext();
         TailnetProxyState.publish(context, "127.42.0.9", 43210, true,
@@ -163,5 +205,11 @@ public final class TailnetControllerStateTest {
         Field field = target.getClass().getDeclaredField(name);
         field.setAccessible(true);
         return field.getBoolean(target);
+    }
+
+    private static Object getObject(Object target, String name) throws Exception {
+        Field field = target.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(target);
     }
 }

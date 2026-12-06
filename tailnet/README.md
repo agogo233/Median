@@ -66,10 +66,10 @@ adb install -r median-tailnet-debug.apk
 仓库已禁用 GitHub Issues，延后改进以本节跟踪，已解决项移入"已解决"小节：
 
 - 结构：`TailnetController` 单类 1100+ 行，生命周期/多线程/策略耦合，建议拆出纯函数策略与 WebView 规则构建。
-- 体验：连接态修改配置（控制面/主机名/AuthKey）不自动重连，需手动断开再连。
 
 ### 已解决
 
+- 体验：连接态保存新配置（控制面/主机名/AuthKey）时自动 stop+start 重连——配置未变不触发，变更经既有 pendingStart 机制挂起重连，与并发 teardown/用户断开互不破坏。
 - 失败静默：`TailnetKeyStore.saveAuthKey`/`TailnetSettings.save` 返回写入结果；`TailnetController` 三个配置 setter 持久化失败时经 `setRuntimeError` 给出失败态反馈。
 - 性能：来源校验对"非内网来源"结论加 30s/512 条负缓存，公网子资源不再逐个重跑 ~10s 节点 DNS；内网结论与回环测试路径不进缓存。
 - 清理：控制面 URL 无点主机名（localhost 除外）纳入明文确认；`TailnetGatewayFactory.create()` 无参版删除，调用方显式 `create(null)`；`PROXY_OVERRIDE_REVERSE_BYPASS` 接线由 static_checks 与 instrumentation 断言锁死。
