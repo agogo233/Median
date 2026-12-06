@@ -14,7 +14,7 @@ import (
 )
 
 // startEchoServer accepts one connection and echoes bytes back until EOF.
-func startEchoServer(t *testing.T) (addr string, done chan struct{}) {
+func startEchoServer(t *testing.T) (addr string, port int, done chan struct{}) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -31,7 +31,7 @@ func startEchoServer(t *testing.T) (addr string, done chan struct{}) {
 		defer c.Close()
 		io.Copy(c, c)
 	}()
-	return ln.Addr().String(), done
+	return ln.Addr().String(), ln.Addr().(*net.TCPAddr).Port, done
 }
 
 // TestSocks5TargetGate pins the defense-in-depth invariant: the SOCKS5
@@ -146,7 +146,7 @@ func TestHTTPProxySkips1xxInterim(t *testing.T) {
 // goroutines finish and the driver observes EOF instead of idling until the
 // proxy idle timeout.
 func TestPipeBothHalfClose(t *testing.T) {
-	echoAddr, serverDone := startEchoServer(t)
+	echoAddr, _, serverDone := startEchoServer(t)
 	ln1, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Skipf("listen unavailable: %v", err)
@@ -213,11 +213,7 @@ func TestPipeBothHalfClose(t *testing.T) {
 // TestSocks5CloseTearsDownTunnel proves StopSocks5 closes established
 // tunnels, not just the listener.
 func TestSocks5CloseTearsDownTunnel(t *testing.T) {
-	echoAddr, _ := startEchoServer(t)
-	echoPort, err := strconv.Atoi(echoAddr[strconv.LastIndexByte(echoAddr, ':')+1:])
-	if err != nil {
-		t.Fatal(err)
-	}
+	echoAddr, echoPort, _ := startEchoServer(t)
 	n := NewNodeForTest(echoPort)
 	port, err := n.StartSocks5(0, "", "")
 	if err != nil {
