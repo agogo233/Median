@@ -213,7 +213,7 @@ func TestPipeBothHalfClose(t *testing.T) {
 // TestSocks5CloseTearsDownTunnel proves StopSocks5 closes established
 // tunnels, not just the listener.
 func TestSocks5CloseTearsDownTunnel(t *testing.T) {
-	echoAddr, echoPort, _ := startEchoServer(t)
+	_, echoPort, _ := startEchoServer(t)
 	n := NewNodeForTest(echoPort)
 	port, err := n.StartSocks5(0, "", "")
 	if err != nil {
