@@ -45,7 +45,12 @@ public final class TailnetSettings {
                 prefs.getString("exit_node", DEFAULT_EXIT_NODE));
     }
 
-    public static void save(Context context, TailnetSettings settings) {
+    /**
+     * Persists the settings. Prefs apply is fire-and-forget; the returned
+     * flag reports whether the encrypted auth-key write succeeded, which is
+     * the one persistence step that can silently lose a freshly pasted key.
+     */
+    public static boolean save(Context context, TailnetSettings settings) {
         SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         prefs.edit()
                 .putString("hostname", settings.hostname)
@@ -53,7 +58,7 @@ public final class TailnetSettings {
                 .putBoolean("accept_routes", settings.acceptRoutes)
                 .putString("exit_node", settings.exitNode)
                 .apply();
-        TailnetKeyStore.saveAuthKey(prefs, settings.authKey);
+        return TailnetKeyStore.saveAuthKey(prefs, settings.authKey);
     }
 
     public TailnetSettings withConnection(String hostname, String authKey, String controlUrl) {
@@ -78,8 +83,7 @@ public final class TailnetSettings {
         if (host.startsWith("[") && host.endsWith("]")) {
             host = host.substring(1, host.length() - 1);
         }
-        if (host.equals("localhost") || host.indexOf('.') < 0
-                || host.endsWith(".local") || host.endsWith(".internal")
+        if (host.equals("localhost") || host.endsWith(".local") || host.endsWith(".internal")
                 || host.endsWith(".lan") || host.endsWith(".home.arpa")
                 || host.endsWith(".ts.net")) return false;
         if (host.equals("::1") || host.startsWith("fd") || host.startsWith("fe80:")) return false;

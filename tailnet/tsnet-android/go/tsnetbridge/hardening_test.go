@@ -3,6 +3,7 @@ package tsnetbridge
 import (
 	"bufio"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -414,5 +415,109 @@ func TestHTTPProxyOriginPolicy(t *testing.T) {
 				t.Fatalf("status = %d, want %d", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestHTTPProxyOriginNegativeCache pins the verdict memo: an external
+// outcome is paid for once and then rechecked only after the TTL, while
+// internal verdicts and loopback fixtures never enter the memo.
+func TestHTTPProxyOriginNegativeCache(t *testing.T) {
+	var (
+		mu      sync.Mutex
+		queries int
+	)
+	node := &Node{}
+	node.resolveForTest = func(host string) (string, error) {
+		mu.Lock()
+		queries++
+		mu.Unlock()
+		return "", bridgeErr(CodeDNSNoMatch, "test: no such name", nil)
+	}
+	queryCount := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return queries
+	}
+
+	if node.isInternalProxyOrigin("public.example") {
+		t.Fatal("unresolvable host must not classify as internal")
+	}
+	if node.isInternalProxyOrigin("public.example") {
+		t.Fatal("unresolvable host must not classify as internal")
+	}
+	if got := queryCount(); got != 1 {
+		t.Fatalf("resolver queried %d times, want 1 (the verdict must be memoized)", got)
+	}
+
+	// Force the TTL window shut so the memoized verdict re-queries.
+	// Safe only while no test in this package calls t.Parallel(): a
+	// parallel test would race the package-level TTL against the
+	// production resolver path.
+	oldTTL := originNegCacheTTL
+	originNegCacheTTL = 0
+	defer func() { originNegCacheTTL = oldTTL }()
+	node.isInternalProxyOrigin("public.example")
+	if got := queryCount(); got != 2 {
+		t.Fatalf("resolver queried %d times after TTL expiry, want 2", got)
+	}
+
+	// Transient resolver errors (anything but a definitive DNS negative)
+	// must not enter the memo.
+	node.resolveForTest = func(host string) (string, error) {
+		mu.Lock()
+		queries++
+		mu.Unlock()
+		return "", bridgeErr(CodeIO, "test: transient", nil)
+	}
+	node.isInternalProxyOrigin("flaky.example")
+	node.isInternalProxyOrigin("flaky.example")
+	if got := queryCount(); got != 4 {
+		t.Fatalf("transient failures must not be memoized; resolver queried %d times, want 4", got)
+	}
+
+	// Internal verdicts stay fresh: every request re-resolves.
+	node.resolveForTest = func(host string) (string, error) {
+		mu.Lock()
+		queries++
+		mu.Unlock()
+		return "100.64.7.21", nil
+	}
+	if !node.isInternalProxyOrigin("peer.example") {
+		t.Fatal("a host resolving to a CGNAT tailnet IP must classify as internal")
+	}
+	if !node.isInternalProxyOrigin("peer.example") {
+		t.Fatal("a host resolving to a CGNAT tailnet IP must classify as internal")
+	}
+	if got := queryCount(); got != 6 {
+		t.Fatalf("internal verdicts must not be memoized; resolver queried %d times, want 6", got)
+	}
+}
+
+// TestOriginNegCacheCap pins the memo cap: when everything is fresh the cap
+// itself is honored, and a zeroed TTL window makes the stale sweep empty the
+// memo.
+func TestOriginNegCacheCap(t *testing.T) {
+	n := &Node{}
+	for i := 0; i < originNegCacheMax+8; i++ {
+		n.originNegCachePut(fmt.Sprintf("h%d.example", i))
+	}
+	n.originNegMu.Lock()
+	got := len(n.originNegCache)
+	n.originNegMu.Unlock()
+	if got > originNegCacheMax {
+		t.Fatalf("negative cache holds %d entries, want at most %d", got, originNegCacheMax)
+	}
+
+	// With a zeroed TTL window every entry is stale, so the sweep empties
+	// the memo and the next put lands on an empty map.
+	oldTTL := originNegCacheTTL
+	originNegCacheTTL = 0
+	defer func() { originNegCacheTTL = oldTTL }()
+	n.originNegCachePut("stale.example")
+	n.originNegMu.Lock()
+	got = len(n.originNegCache)
+	n.originNegMu.Unlock()
+	if got != 1 {
+		t.Fatalf("stale sweep must empty the memo; holds %d entries, want 1", got)
 	}
 }

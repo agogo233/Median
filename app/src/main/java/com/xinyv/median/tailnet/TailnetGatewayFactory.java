@@ -30,6 +30,12 @@ public final class TailnetGatewayFactory {
 
     private TailnetGatewayFactory() {}
 
+    /**
+     * The only factory entry point. A null context means "no gateway" on
+     * purpose (the :private process has no tailnet wiring); callers spell that
+     * out explicitly instead of a no-arg overload that looked like the real
+     * constructor.
+     */
     public static TailnetGateway create(Context context) {
         if (!BuildConfig.TAILNET_ENABLED || context == null) return DISABLED;
         try {
@@ -38,9 +44,5 @@ public final class TailnetGatewayFactory {
         } catch (ReflectiveOperationException | LinkageError ignored) {
             return DISABLED;
         }
-    }
-
-    public static TailnetGateway create() {
-        return DISABLED;
     }
 }

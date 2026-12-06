@@ -37,7 +37,8 @@ public final class TailnetKeyStoreTest {
         Context context = ApplicationProvider.getApplicationContext();
         SharedPreferences prefs = freshPrefs(context);
 
-        TailnetKeyStore.saveAuthKey(prefs, "tskey-abc123");
+        assertTrue("save must report success",
+                TailnetKeyStore.saveAuthKey(prefs, "tskey-abc123"));
 
         assertEquals("tskey-abc123", TailnetKeyStore.loadAuthKey(prefs));
         String cipherText = prefs.getString(TailnetKeyStore.PREF_CIPHER, "");
@@ -47,7 +48,8 @@ public final class TailnetKeyStoreTest {
                 prefs.getString(TailnetKeyStore.PREF_LEGACY_PLAIN, "").length() > 0);
         assertFalse("ciphertext must not leak the plaintext", cipherText.contains("tskey"));
         // Re-encrypting must use a fresh IV.
-        TailnetKeyStore.saveAuthKey(prefs, "tskey-xyz789");
+        assertTrue("re-save must report success",
+                TailnetKeyStore.saveAuthKey(prefs, "tskey-xyz789"));
         assertNotEquals("each save must use a fresh IV", ivText,
                 prefs.getString(TailnetKeyStore.PREF_IV, ""));
         assertEquals("tskey-xyz789", TailnetKeyStore.loadAuthKey(prefs));

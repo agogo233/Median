@@ -697,6 +697,10 @@ rg -Fq 'routesContainDefault(routes)' app/src/tailnet/java/com/xinyv/median/tail
 rg -Fq 'private boolean isInternalPage(WebView source)' app/src/main/java/com/xinyv/median/MainActivity.java
 rg -Fq 'private boolean isRestrictedTarget(URL target)' app/src/main/java/com/xinyv/median/AdaptiveDownloadService.java
 rg -Fq 'gateway.isTailnetInternalHost(host)' app/src/main/java/com/xinyv/median/AdaptiveDownloadService.java
+rg -Fq 'public static final String PROXY_OVERRIDE_REVERSE_BYPASS = "PROXY_OVERRIDE_REVERSE_BYPASS"' app/src/main/java/androidx/webkit/WebViewFeature.java
+rg -Fq 'return WebViewGlueCommunicator.isFeatureSupported(PROXY_OVERRIDE_REVERSE_BYPASS);' app/src/main/java/androidx/webkit/WebViewFeature.java
+rg -Fq 'WebViewFeature.isFeatureSupported(' app/src/tailnet/java/com/xinyv/median/tailnet/TailnetController.java
+rg -Fq 'WebViewFeature.PROXY_OVERRIDE_REVERSE_BYPASS' app/src/tailnet/java/com/xinyv/median/tailnet/TailnetController.java
 
 if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   git diff --check

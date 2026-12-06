@@ -272,10 +272,13 @@ final class TailnetController implements TailnetGateway {
     @Override public void setConnection(String hostname, String authKey, String controlUrl) {
         TailnetSettings next = settings.withConnection(hostname, authKey, controlUrl);
         settings = next;
-        TailnetSettings.save(context, next);
-        synchronized (lock) {
-            stateText = connected || starting ? "配置已保存，重新连接后生效" : "未连接";
-            lastError = "";
+        if (TailnetSettings.save(context, next)) {
+            synchronized (lock) {
+                stateText = connected || starting ? "配置已保存，重新连接后生效" : "未连接";
+                lastError = "";
+            }
+        } else {
+            setRuntimeError("配置保存失败，重启后可能未生效");
         }
     }
 
@@ -548,7 +551,9 @@ final class TailnetController implements TailnetGateway {
     @Override public void setAcceptSharedRoutes(boolean accept) {
         TailnetSettings next = settings.withAcceptRoutes(accept);
         settings = next;
-        TailnetSettings.save(context, next);
+        if (!TailnetSettings.save(context, next)) {
+            setRuntimeError("配置保存失败，重启后可能未生效");
+        }
         if (!connected) return;
         worker.execute(new Runnable() {
             @Override public void run() {
@@ -565,7 +570,9 @@ final class TailnetController implements TailnetGateway {
     @Override public void setExitNode(String stableId) {
         TailnetSettings next = settings.withExitNode(stableId);
         settings = next;
-        TailnetSettings.save(context, next);
+        if (!TailnetSettings.save(context, next)) {
+            setRuntimeError("配置保存失败，重启后可能未生效");
+        }
         if (!connected) return;
         worker.execute(new Runnable() {
             @Override public void run() {

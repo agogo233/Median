@@ -19,4 +19,13 @@ public final class TailnetWebViewFeatureTest {
                 + WebViewCompat.getDocumentStartDiagnosticReport(),
                 WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE));
     }
+
+    @Test public void reverseBypassFeatureResolvesThroughTheVendoredFacade() {
+        // An unmapped feature name throws; a boolean answer (either value) proves
+        // the vendored facade still maps PROXY_OVERRIDE_REVERSE_BYPASS. Whether
+        // the System WebView advertises it is environment-dependent;
+        // TailnetController already degrades to the all-traffic proxy when it
+        // does not.
+        WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE_REVERSE_BYPASS);
+    }
 }

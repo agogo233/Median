@@ -313,12 +313,63 @@ func (n *Node) isInternalProxyOrigin(rawHost string) bool {
 	if ip := net.ParseIP(host); ip != nil {
 		return n.isTailnetTargetIP(ip)
 	}
+	if n.originNegativelyCached(host) {
+		return false
+	}
 	resolved, err := n.resolveForProxy(host)
 	if err != nil {
+		// Memoize only definitive DNS negatives; transient failures
+		// (restart windows, local-client I/O) must not 403 a genuinely
+		// internal origin for the whole TTL.
+		if errorCode(err) == CodeDNSNoMatch {
+			n.originNegCachePut(host)
+		}
 		return false
 	}
 	ip := net.ParseIP(resolved)
-	return ip != nil && n.isTailnetTargetIP(ip)
+	internal := ip != nil && n.isTailnetTargetIP(ip)
+	if !internal && n.dialOverride == nil {
+		// Public verdict on the real resolver path: memoize so repeated
+		// subresources from the same page skip the node-DNS round trip.
+		n.originNegCachePut(host)
+	}
+	return internal
+}
+
+// originNegCacheTTL bounds how long a memoized "public host is not a tailnet
+// origin" verdict stays valid. It is a variable so tests can force expiry.
+var originNegCacheTTL = 30 * time.Second
+
+// originNegCacheMax caps the memo; a full sweep drops stale entries first.
+const originNegCacheMax = 512
+
+func (n *Node) originNegativelyCached(host string) bool {
+	n.originNegMu.Lock()
+	defer n.originNegMu.Unlock()
+	seen, ok := n.originNegCache[host]
+	return ok && time.Since(seen) < originNegCacheTTL
+}
+
+func (n *Node) originNegCachePut(host string) {
+	n.originNegMu.Lock()
+	defer n.originNegMu.Unlock()
+	if n.originNegCache == nil {
+		n.originNegCache = make(map[string]time.Time)
+	}
+	if len(n.originNegCache) >= originNegCacheMax {
+		for k, seen := range n.originNegCache {
+			if time.Since(seen) >= originNegCacheTTL {
+				delete(n.originNegCache, k)
+			}
+		}
+		if len(n.originNegCache) >= originNegCacheMax {
+			for k := range n.originNegCache {
+				delete(n.originNegCache, k)
+				break
+			}
+		}
+	}
+	n.originNegCache[host] = time.Now()
 }
 
 // handleHTTP forwards absolute-form plain HTTP requests (WebView uses these

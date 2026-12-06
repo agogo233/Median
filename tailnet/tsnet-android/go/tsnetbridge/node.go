@@ -95,12 +95,21 @@ type Node struct {
 	cancel       context.CancelFunc
 	ctx          context.Context
 	dialOverride func(host string, port, timeoutMs int) (*Conn, error)
-	socks        *socksServer
-	httpProxy    *httpProxyServer
-	fwd          *forwardTable
-	udp          *udpTable
-	watcher      *reconnectWatcher
-	redactKey    string // auth key copy used only for log redaction
+	// resolveForTest overrides DNS resolution for the origin-policy unit
+	// tests; nil in production. Not part of the Android API surface.
+	resolveForTest func(host string) (string, error)
+	// originNegCache memoizes "not an internal tailnet origin" verdicts for
+	// public hosts so a burst of subresources does not each pay the node-DNS
+	// resolution (up to ~10s). Loopback fixtures (dialOverride) and
+	// positive verdicts never write entries.
+	originNegMu    sync.Mutex
+	originNegCache map[string]time.Time
+	socks          *socksServer
+	httpProxy      *httpProxyServer
+	fwd            *forwardTable
+	udp            *udpTable
+	watcher        *reconnectWatcher
+	redactKey      string // auth key copy used only for log redaction
 
 	// Desired data-plane configuration. It survives watcher restarts so the
 	// data plane is rebuilt without app involvement; a user Stop() clears it.
@@ -1080,6 +1089,9 @@ func (n *Node) QueryDNS(name, queryType string) (string, error) {
 // queried through the node's resolver (split DNS/global DNS), never the
 // Android system resolver.
 func (n *Node) resolveForProxy(host string) (string, error) {
+	if n.resolveForTest != nil {
+		return n.resolveForTest(host)
+	}
 	if ip := net.ParseIP(host); ip != nil {
 		return ip.String(), nil
 	}

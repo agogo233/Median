@@ -156,7 +156,7 @@ public final class PrivateActivity extends Activity {
                             .getString("custom_filter_rules", "");
                     try {
                         loadedStore = new FilterSubscriptionStore(getApplicationContext(),
-                                TailnetGatewayFactory.create());
+                                TailnetGatewayFactory.create(null));
                         adBlock.updateRules(customRules, loadedStore.readEnabledRuleSources());
                     } catch (RuntimeException loadError) {
                         if (loadedStore != null) loadedStore.close();

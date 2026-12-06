@@ -69,16 +69,23 @@ public final class TailnetKeyStore {
         return "";
     }
 
-    static void saveAuthKey(SharedPreferences prefs, String plainText) {
+    /**
+     * Seals the key into prefs. Returns false only when the encrypted write
+     * itself failed: the previously sealed value is left untouched so the
+     * next load stays consistent, but the caller must surface the failure.
+     */
+    static boolean saveAuthKey(SharedPreferences prefs, String plainText) {
         if (plainText == null || plainText.length() == 0) {
             clearEncrypted(prefs);
-            return;
+            return true;
         }
         try {
             writeEncrypted(prefs, plainText);
+            return true;
         } catch (Exception e) {
             // A failed write must not destroy the previously sealed key: leave
             // the stored ciphertext untouched and let the next load decide.
+            return false;
         }
     }
 
