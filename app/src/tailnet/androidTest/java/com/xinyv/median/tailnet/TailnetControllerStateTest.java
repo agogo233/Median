@@ -8,11 +8,16 @@ import android.content.Context;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 
+import org.json.JSONObject;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.Arrays;
 
 @RunWith(AndroidJUnit4.class)
 public final class TailnetControllerStateTest {
@@ -45,6 +50,56 @@ public final class TailnetControllerStateTest {
         assertTrue(get(controller, "background"));
         controller.onForeground();
         assertFalse(get(controller, "background"));
+        // The flag tracks the app state even when the connection drops while
+        // backgrounded: a stale flag must not disable throttling for the next
+        // session (regression: it only toggled while connected).
+        controller.onBackground();
+        assertTrue(get(controller, "background"));
+        set(controller, "connected", false);
+        controller.onForeground();
+        assertFalse(get(controller, "background"));
+        set(controller, "connected", true);
+        controller.onBackground();
+        assertTrue(get(controller, "background"));
+        controller.onForeground();
+        assertFalse(get(controller, "background"));
+    }
+
+    @Test public void startDuringTeardownIsHonored() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        TailnetController controller = new TailnetController(context);
+        // Teardown in flight (stop requested, state machine not yet released):
+        // a reconnect request must be recorded, never silently dropped — the
+        // UI has already told the user "connecting".
+        set(controller, "starting", true);
+        set(controller, "stopRequested", true);
+        controller.start();
+        assertTrue(get(controller, "pendingStart"));
+        controller.start();
+        assertTrue(get(controller, "pendingStart"));
+    }
+
+    @Test public void proxySnapshotExpiresPastTtl() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        TailnetProxyState.publish(context, "127.42.0.9", 43210, true,
+                Arrays.asList("100.64.0.0/10"));
+        assertTrue(TailnetProxyState.isUsable(context));
+        // Age the snapshot beyond its TTL: a stale port must fail closed so a
+        // private window cannot point at a dead main-process proxy.
+        File file = new File(context.getFilesDir(), "tailnet-webview-proxy.json");
+        JSONObject json = new JSONObject(readFully(file));
+        json.put("updatedAt", System.currentTimeMillis() - 120_000L);
+        FileOutputStream output = new FileOutputStream(file);
+        try {
+            output.write(json.toString().getBytes("UTF-8"));
+        } finally {
+            output.close();
+        }
+        assertFalse(TailnetProxyState.isUsable(context));
+        assertFalse(TailnetProxyState.isPending(context));
+        assertTrue(TailnetProxyState.isActive(context));
+        TailnetProxyState.clear(context);
+        assertFalse(TailnetProxyState.isActive(context));
     }
 
     @Test public void exitNodeEnablesAllTrafficProxy() throws Exception {
@@ -87,6 +142,21 @@ public final class TailnetControllerStateTest {
         Field field = target.getClass().getDeclaredField(name);
         field.setAccessible(true);
         field.set(target, value);
+    }
+
+    private static String readFully(File file) throws Exception {
+        FileInputStream input = new FileInputStream(file);
+        try {
+            StringBuilder text = new StringBuilder();
+            byte[] buffer = new byte[4096];
+            int read;
+            while ((read = input.read(buffer)) != -1) {
+                text.append(new String(buffer, 0, read, "UTF-8"));
+            }
+            return text.toString();
+        } finally {
+            input.close();
+        }
     }
 
     private static boolean get(Object target, String name) throws Exception {

@@ -17,6 +17,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import tsnetbridge.Tsnetbridge;
 
 final class TailnetNetworkBridge {
+    /** Suppresses duplicate pushes: capability ticks can fire far faster than
+     * the interface snapshot actually changes, and each push costs binder
+     * enumeration plus a JNI call on the callback thread. */
+    private volatile String lastPayload = "";
+    private volatile String lastDefaultIfName = "";
     private final ConnectivityManager cm;
     private final AtomicBoolean registered = new AtomicBoolean(false);
     private final ConnectivityManager.NetworkCallback callback =
@@ -87,7 +92,16 @@ final class TailnetNetworkBridge {
                 payload.put(iface);
             }
             if (payload.length() == 0) return;
-            Tsnetbridge.setAndroidNetworkInterfaces(payload.toString(), defaultIfName);
+            String json = payload.toString();
+            // Skip pushes whose snapshot is identical to the last delivered
+            // one; the Go side keeps serving that snapshot across node
+            // restarts, so nothing needs re-pushing until content changes.
+            if (json.equals(lastPayload) && defaultIfName.equals(lastDefaultIfName)) return;
+            Tsnetbridge.setAndroidNetworkInterfaces(json, defaultIfName);
+            // Cache only after a successful push so a failed call is retried
+            // on the next network event.
+            lastPayload = json;
+            lastDefaultIfName = defaultIfName;
         } catch (SecurityException ignored) {
             return;
         } catch (Exception | LinkageError ignored) {

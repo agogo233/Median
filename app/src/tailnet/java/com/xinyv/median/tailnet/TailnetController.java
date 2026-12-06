@@ -41,6 +41,7 @@ import tsnetbridge.Tsnetbridge;
  */
 final class TailnetController implements TailnetGateway {
     private static final long NETWORK_REFRESH_MS = 30_000L;
+    private static final long BACKGROUND_REFRESH_MS = 60_000L;
     private static final long PROXY_HEALTH_MS = 5_000L;
     private static final long RECOVERY_GRACE_MS = 90_000L;
     private static final long RECOVERY_RETRY_MS = 1_000L;
@@ -77,6 +78,8 @@ final class TailnetController implements TailnetGateway {
     private volatile long recoveryDeadline;
     private volatile boolean background;
     private volatile String lastStatus = "";
+    /** Guarded by lock: set when start() arrives during teardown. */
+    private boolean pendingStart;
 
     private final StatusCallback statusCallback = new StatusCallback() {
         @Override public void onStatus(String state) {
@@ -142,10 +145,35 @@ final class TailnetController implements TailnetGateway {
             });
             synchronized (lock) {
                 // A run already dequeued when the app went background must not
-                // restart the 30s cycle; onForeground re-arms it instead.
+                // restart the 30s cycle; the 60s background chain owns the
+                // schedule until onForeground re-arms this one.
                 if (background) return;
             }
             main.postDelayed(this, NETWORK_REFRESH_MS);
+        }
+    };
+    /**
+     * Background refresh chain: keeps renewing the private-window proxy
+     * snapshot at a slower cadence. Pausing entirely would let the snapshot
+     * TTL expire and kill a healthy private window that is open while the
+     * main activity is backgrounded.
+     */
+    private final Runnable backgroundRefresh = new Runnable() {
+        @Override public void run() {
+            boolean proceed;
+            synchronized (lock) {
+                proceed = connected && background;
+            }
+            if (!proceed) return;
+            worker.execute(new Runnable() {
+                @Override public void run() { refreshNetworkConfig(); }
+            });
+            synchronized (lock) {
+                // Foreground took over while this run was in flight: the 30s
+                // chain owns the schedule again.
+                if (!connected || !background) return;
+                main.postDelayed(this, BACKGROUND_REFRESH_MS);
+            }
         }
     };
     private final Runnable proxyHealth = new Runnable() {
@@ -251,7 +279,14 @@ final class TailnetController implements TailnetGateway {
     @Override public void start() {
         final TailnetSettings snapshot;
         synchronized (lock) {
-            if (connected || starting) return;
+            if (connected) return;
+            if (starting) {
+                // Teardown in flight: honor the reconnect request once the
+                // state machine is released instead of silently dropping it
+                // (the UI already told the user "connecting").
+                if (stopRequested) pendingStart = true;
+                return;
+            }
             proxyHost = "";
             proxyPort = 0;
             starting = true;
@@ -348,9 +383,17 @@ final class TailnetController implements TailnetGateway {
                 @Override public void run() {
                     applyProxy();
                     main.removeCallbacks(networkRefresh);
+                    main.removeCallbacks(backgroundRefresh);
                     main.removeCallbacks(proxyHealth);
                     if (connected) {
-                        main.postDelayed(networkRefresh, NETWORK_REFRESH_MS);
+                        // A connection that completes while the app is
+                        // already backgrounded must arm the background chain,
+                        // not the full-rate foreground one.
+                        if (background) {
+                            main.postDelayed(backgroundRefresh, BACKGROUND_REFRESH_MS);
+                        } else {
+                            main.postDelayed(networkRefresh, NETWORK_REFRESH_MS);
+                        }
                         main.postDelayed(proxyHealth, PROXY_HEALTH_MS);
                     }
                 }
@@ -402,7 +445,12 @@ final class TailnetController implements TailnetGateway {
 
     @Override public void stop() {
         synchronized (lock) {
-            if (starting && stopRequested) return; // teardown already in flight
+            if (starting && stopRequested) {
+                // A stop landing during teardown also cancels a queued
+                // reconnect intent: the user's latest action wins.
+                pendingStart = false;
+                return;
+            }
             stopRequested = true;
             connected = false;
             starting = true;
@@ -411,10 +459,8 @@ final class TailnetController implements TailnetGateway {
             stateText = "正在断开…";
         }
         networkBridge.stop();
-        try {
-            Tsnetbridge.stopHTTPProxy();
-        } catch (RuntimeException | LinkageError ignored) {}
         main.removeCallbacks(networkRefresh);
+        main.removeCallbacks(backgroundRefresh);
         main.removeCallbacks(proxyHealth);
         main.removeCallbacks(proxyRetry);
         main.post(new Runnable() {
@@ -422,8 +468,13 @@ final class TailnetController implements TailnetGateway {
         });
         // Start() may be blocked waiting for key approval. Stop from another thread so the
         // singleton can cancel it immediately instead of waiting for the worker queue.
+        // The HTTP proxy shutdown rides along here too: it takes the same Go
+        // lock and must never block the caller (usually the main thread).
         Thread stopper = new Thread(new Runnable() {
             @Override public void run() {
+                try {
+                    Tsnetbridge.stopHTTPProxy();
+                } catch (RuntimeException | LinkageError ignored) {}
                 try {
                     Tsnetbridge.stop();
                 } catch (RuntimeException | LinkageError ignored) {
@@ -452,7 +503,9 @@ final class TailnetController implements TailnetGateway {
         networkBridge.stop();
         main.removeCallbacks(proxyHealth);
         main.removeCallbacks(proxyRetry);
+        main.removeCallbacks(backgroundRefresh);
         TailnetProxyState.clear(context);
+        final boolean startPending;
         synchronized (lock) {
             connected = false;
             starting = false;
@@ -466,6 +519,15 @@ final class TailnetController implements TailnetGateway {
             routesReady = false;
             proxyApplied = false;
             stateText = "已断开";
+            startPending = pendingStart;
+            pendingStart = false;
+        }
+        if (startPending) {
+            // A start() arrived during teardown; run it now through the main
+            // looper so the call-site threading matches user-driven starts.
+            main.post(new Runnable() {
+                @Override public void run() { start(); }
+            });
         }
     }
 
@@ -515,22 +577,32 @@ final class TailnetController implements TailnetGateway {
         }
     }
 
-    /** App-lifecycle hook: pause periodic refresh and slow the watcher for battery relief. */
+    /** App-lifecycle hook: slow periodic work and the watcher for battery relief. */
     @Override public void onBackground() {
         synchronized (lock) {
-            if (!connected || background) return;
+            // The flag tracks the app state unconditionally: a disconnect
+            // while backgrounded must not leave it stale for the next
+            // session (it would disable background throttling for good).
             background = true;
+            if (!connected) return;
         }
         main.removeCallbacks(networkRefresh);
+        main.removeCallbacks(backgroundRefresh);
+        // Keep renewing the proxy snapshot at a slower cadence instead of
+        // pausing: a private window opened over the backgrounded main
+        // activity relies on a fresh snapshot to stay alive.
+        main.postDelayed(backgroundRefresh, BACKGROUND_REFRESH_MS);
         setWatcherInterval(60_000L);
     }
 
     /** App-lifecycle hook: resume periodic refresh and the watcher cadence. */
     @Override public void onForeground() {
         synchronized (lock) {
-            if (!connected || !background) return;
             background = false;
+            if (!connected) return;
         }
+        main.removeCallbacks(networkRefresh);
+        main.removeCallbacks(backgroundRefresh);
         setWatcherInterval(5_000L);
         main.postDelayed(networkRefresh, NETWORK_REFRESH_MS);
     }
@@ -685,7 +757,11 @@ final class TailnetController implements TailnetGateway {
         synchronized (lock) {
             recovering = true;
             if (recoveryDeadline == 0L) {
-                recoveryDeadline = System.currentTimeMillis() + RECOVERY_GRACE_MS;
+                // While backgrounded the watcher polls at 60s, so the
+                // recovery window widens accordingly; otherwise a healthy
+                // background connection would be torn down mid-restart.
+                long grace = background ? RECOVERY_GRACE_MS * 3 : RECOVERY_GRACE_MS;
+                recoveryDeadline = System.currentTimeMillis() + grace;
             }
             stateText = "连接中断，恢复中…";
         }
