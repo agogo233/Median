@@ -272,8 +272,12 @@ final class UserScriptNetwork {
                         if (!host.canConnect(scriptId, current.toString(), pageUrl)) throw new IllegalArgumentException("@connect denied after redirect");
                         boolean pageIsLocal = NetworkSecurity.isConfirmedLocalOrPrivateHost(
                                 NetworkSecurity.normalizedHost(page)) || isTailnetPageLocal(page);
-                        boolean targetIsLocal = NetworkSecurity.isLocalOrPrivateHost(NetworkSecurity.normalizedHost(current))
-                                || isTailnetTargetLocal(current);
+                        // The tailnet-internal check is a pure string match over the
+                        // cached DNS/routes snapshots; evaluate it first so a
+                        // guaranteed system-DNS failure on MagicDNS names never
+                        // delays the verdict or becomes its fail-closed signal.
+                        boolean targetIsLocal = isTailnetTargetLocal(current)
+                                || NetworkSecurity.isLocalOrPrivateHost(NetworkSecurity.normalizedHost(current));
                         if (targetIsLocal && !pageIsLocal) throw new IllegalArgumentException("local network target denied");
 
                         requireActive(request);
@@ -313,8 +317,10 @@ final class UserScriptNetwork {
                         requireActive(request);
                         connection.connect();
                         requireActive(request);
-                        boolean connectedTargetIsLocal = NetworkSecurity.isLocalOrPrivateHost(
-                                NetworkSecurity.normalizedHost(current)) || isTailnetTargetLocal(current);
+                        // Same short-circuit as the pre-connect check above:
+                        // the pure tailnet-internal test first, system DNS last.
+                        boolean connectedTargetIsLocal = isTailnetTargetLocal(current) || NetworkSecurity.isLocalOrPrivateHost(
+                                NetworkSecurity.normalizedHost(current));
                         if (connectedTargetIsLocal && !pageIsLocal)
                             throw new IllegalArgumentException("local network target denied after connect");
                         if (writesBody) {

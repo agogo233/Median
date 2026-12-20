@@ -92,7 +92,11 @@ final class TailnetController implements TailnetGateway {
             if ("recovering".equals(state)) {
                 if (connected) {
                     beginRecovery();
-                    TailnetProxyState.clear(context);
+                    // Pending marks the main process as recovering: a healthy
+                    // private window keeps its live proxy and waits for the
+                    // rebuild (bounded by the marker's freshness) instead of
+                    // closing on the next guard tick.
+                    TailnetProxyState.publishPending(context);
                     main.postDelayed(new Runnable() {
                         @Override public void run() { applyProxy(); }
                     }, PROXY_HEALTH_MS);
@@ -100,7 +104,12 @@ final class TailnetController implements TailnetGateway {
                     TailnetProxyState.clear(context);
                 }
             } else if ("starting".equals(state)) {
-                if (connected) beginRecovery();
+                if (connected) {
+                    beginRecovery();
+                    // Same recover marker as the "recovering"/"error" paths:
+                    // the restart tears the proxy down before rebuilding it.
+                    TailnetProxyState.publishPending(context);
+                }
             } else if ("running".equals(state)) {
                 // Start() reports running before the watcher rebuilds the HTTP
                 // listener. Keep recovery active until applyProxy confirms the
@@ -120,7 +129,10 @@ final class TailnetController implements TailnetGateway {
                     // The watcher retries Start after a failed restart. Keep
                     // failing closed only after the recovery grace expires.
                     beginRecovery();
-                    TailnetProxyState.clear(context);
+                    // As with "recovering": a healthy private window waits
+                    // for the retried proxy (freshness-bound) instead of
+                    // closing on the next guard tick.
+                    TailnetProxyState.publishPending(context);
                     main.postDelayed(new Runnable() {
                         @Override public void run() { applyProxy(); }
                     }, PROXY_HEALTH_MS);
@@ -681,6 +693,10 @@ final class TailnetController implements TailnetGateway {
         if (host.length() == 0 || TailnetProxyRules.isLoopback(host)) return false;
         TailnetSettings current = settings;
         if (current.exitNode.length() > 0) return true;
+        // A full or split default route proxies every address family: an
+        // IPv4-only default route must not leave IPv6 targets direct on the
+        // Java side while the WebView is in all-traffic mode.
+        if (connected && TailnetProxyRules.routesContainDefault(routesJson)) return true;
         if (connected && (!dnsReady || !routesReady)) return true;
         Boolean internal = matchesTailnetRules(host);
         if (internal == null) return connected;
@@ -859,6 +875,10 @@ final class TailnetController implements TailnetGateway {
             }
             main.removeCallbacks(proxyRetry);
             main.postDelayed(proxyRetry, RECOVERY_RETRY_MS);
+            // Re-publish the pending marker on every recovery tick so a
+            // waiting private window sees a fresh timestamp instead of
+            // aging out at the last recover/error event.
+            TailnetProxyState.publishPending(context);
             return;
         }
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
@@ -892,9 +912,12 @@ final class TailnetController implements TailnetGateway {
             }
         }
         if (allTraffic) {
+            // Mirror shouldProxyHost: the whole loopback block stays direct,
+            // not just 127.0.0.1, so the WebView and the Java network stack
+            // agree on every 127/8 and ::1 target.
             builder.addBypassRule("localhost");
-            builder.addBypassRule("127.0.0.1");
-            builder.addBypassRule("[::1]");
+            builder.addBypassRule("127.0.0.0/8");
+            builder.addBypassRule("::1/128");
         }
         ProxyConfig config = builder.build();
         try {

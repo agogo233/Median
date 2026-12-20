@@ -73,4 +73,10 @@ adb install -r median-tailnet-debug.apk
 - 失败静默：`TailnetKeyStore.saveAuthKey`/`TailnetSettings.save` 返回写入结果；`TailnetController` 三个配置 setter 持久化失败时经 `setRuntimeError` 给出失败态反馈。
 - 性能：来源校验对"非内网来源"结论加 30s/512 条负缓存，公网子资源不再逐个重跑 ~10s 节点 DNS；内网结论与回环测试路径不进缓存。
 - 清理：控制面 URL 无点主机名（localhost 除外）纳入明文确认；`TailnetGatewayFactory.create()` 无参版删除，调用方显式 `create(null)`；`PROXY_OVERRIDE_REVERSE_BYPASS` 接线由 static_checks 与 instrumentation 断言锁死。
+- DNS 分类：来源解析/`Resolve`/`QueryDNS` 的瞬态失败（超时/IO）保留 `E_TIMEOUT`/`E_IO` 码，不再误报 `E_DNS_NO_MATCH`，30s 负缓存因而不会把 DNS 抖动记成"该名字不存在"而误 403 内部来源；只有所有探测均应答且无记录才是权威否定。
+- 代理旁路：`TlsInspector` 证书探测对命中 `shouldProxyHost` 的主机改走本地 Tailnet 代理（fail-closed，未连接即拒），消除最后一条未走代理判定的 Java 直连路径。
+- 前后台：`onBackground`/`onForeground` 的 watcher 降频（5s↔60s）在断连态也生效，后台断连不再遗留 5s 轮询、回前台后不再卡在 60s。
+- 镜像一致：全量代理模式 WebView 的 loopback bypass 由 `127.0.0.1`/`[::1]` 扩为 `127.0.0.0/8`/`::1/128`，与 `shouldProxyHost` 的 127/8 判定对齐；默认路由（全量/拆分半区）下 `shouldProxyHost` 对任意地址族（含 IPv6 字面量）返回 true，消除仅 v4 默认路由时 Java 直连 v6 的不一致。
+- 恢复期：`recovering`/`error`（已连接）分支由 `clear` 改 `publishPending`，主进程恢复循环每 tick 刷新 pending 标记；私有窗口仅在"已应用代理且标记新鲜（≤60s）"时等待重建，否则 fail-closed 关窗，健康窗口不再被 10s guard 误杀。
+- 脚本网络：GM_xmlhttpRequest 的本地判定先做纯字符串的 `isTailnetTargetLocal` 短路，MagicDNS 名不再白等一次系统 NXDOMAIN 才放行。
 

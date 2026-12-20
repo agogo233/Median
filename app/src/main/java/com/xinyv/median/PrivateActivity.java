@@ -230,6 +230,13 @@ public final class PrivateActivity extends Activity {
         }
         if (TailnetProxyState.isPending(this)) {
             if (!tailnetExpected && !tailnetProxyApplied) return true;
+            if (tailnetProxyApplied && TailnetProxyState.isPendingFresh(this)) {
+                // The main process is inside its recovery window and keeps
+                // re-publishing the pending marker: a healthy window keeps
+                // its live proxy and waits for the rebuild instead of
+                // closing when the marker ages out.
+                return true;
+            }
             Toast.makeText(this, "Tailnet 正在连接，隐私窗口已关闭", Toast.LENGTH_LONG).show();
             finishAndRemoveTask();
             return false;
@@ -269,6 +276,13 @@ public final class PrivateActivity extends Activity {
         }
         if (TailnetProxyState.isPending(this)) {
             if (!tailnetExpected && !tailnetProxyApplied) return true;
+            if (tailnetProxyApplied && TailnetProxyState.isPendingFresh(this)) {
+                // The main process is inside its recovery window and keeps
+                // re-publishing the pending marker: a healthy window keeps
+                // its live proxy and waits for the rebuild instead of
+                // closing when the marker ages out.
+                return true;
+            }
             Toast.makeText(this, "Tailnet 正在连接，隐私窗口已关闭", Toast.LENGTH_LONG).show();
             finishAndRemoveTask();
             return false;

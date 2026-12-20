@@ -41,6 +41,9 @@ public final class TailnetProxyState {
     private static final String FILE_NAME = "tailnet-webview-proxy.json";
     private static final int MAX_BYTES = 64 * 1024;
     private static final long SNAPSHOT_TTL_MS = 90_000L;
+    /** A pending marker refreshed within this window keeps a healthy private
+     *  window waiting for the rebuilt proxy; older than this it fails closed. */
+    private static final long PENDING_WAIT_MS = 60_000L;
     private static final Executor MAIN = new Executor() {
         private final Handler handler = new Handler(Looper.getMainLooper());
         @Override public void execute(Runnable command) { handler.post(command); }
@@ -72,6 +75,13 @@ public final class TailnetProxyState {
     public static boolean isPending(Context context) {
         State state = load(context);
         return state != null && state.pending && !state.expired;
+    }
+
+    /** True when the pending marker was refreshed within the wait window. */
+    public static boolean isPendingFresh(Context context) {
+        State state = load(context);
+        return state != null && state.pending && !state.expired
+                && System.currentTimeMillis() - state.updatedAt <= PENDING_WAIT_MS;
     }
 
     /** True only for a fresh, non-pending snapshot with a usable loopback address. */
@@ -193,7 +203,7 @@ public final class TailnetProxyState {
                     if (rule.length() > 0) bypass.add(rule);
                 }
             }
-            return new State(host, port, pending, expired, reverse, bypass);
+            return new State(host, port, pending, expired, reverse, bypass, updatedAt);
         } catch (Exception ignored) {
             return null;
         } finally {
@@ -228,15 +238,17 @@ public final class TailnetProxyState {
         final boolean expired;
         final boolean reverse;
         final List<String> bypass;
+        final long updatedAt;
 
         State(String host, int port, boolean pending, boolean expired, boolean reverse,
-              List<String> bypass) {
+                List<String> bypass, long updatedAt) {
             this.host = host;
             this.port = port;
             this.pending = pending;
             this.expired = expired;
             this.reverse = reverse;
             this.bypass = bypass;
+            this.updatedAt = updatedAt;
         }
     }
 }

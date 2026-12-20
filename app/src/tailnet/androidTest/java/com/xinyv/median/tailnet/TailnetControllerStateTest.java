@@ -140,6 +140,32 @@ public final class TailnetControllerStateTest {
                 .shutdownNow();
     }
 
+    @Test public void pendingSnapshotWaitsWhileFresh() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        TailnetProxyState.publishPending(context);
+        assertTrue(TailnetProxyState.isPending(context));
+        assertTrue("a just-published pending marker keeps a healthy window waiting",
+                TailnetProxyState.isPendingFresh(context));
+        // Age the marker past the 60s wait window but still inside the 90s
+        // snapshot TTL: it is still a valid pending marker, just too stale
+        // for a healthy window to keep waiting on it.
+        File file = new File(context.getFilesDir(), "tailnet-webview-proxy.json");
+        JSONObject json = new JSONObject(readFully(file));
+        json.put("updatedAt", System.currentTimeMillis() - 70_000L);
+        FileOutputStream output = new FileOutputStream(file);
+        try {
+            output.write(json.toString().getBytes("UTF-8"));
+        } finally {
+            output.close();
+        }
+        assertTrue("a 70s marker is still pending (TTL 90s)",
+                TailnetProxyState.isPending(context));
+        assertFalse("a 70s marker is too stale to keep a window waiting",
+                TailnetProxyState.isPendingFresh(context));
+        TailnetProxyState.clear(context);
+        assertFalse(TailnetProxyState.isPending(context));
+    }
+
     @Test public void proxySnapshotExpiresPastTtl() throws Exception {
         Context context = ApplicationProvider.getApplicationContext();
         TailnetProxyState.publish(context, "127.42.0.9", 43210, true,
@@ -171,6 +197,60 @@ public final class TailnetControllerStateTest {
                 new TailnetSettings("node", "", "https://control.example", true, "exit-1"));
         assertTrue("exit node mode must proxy every host",
                 controller.shouldProxyHost("example.com"));
+    }
+
+    @Test public void loopbackBlockIsNeverProxied() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        TailnetController controller = new TailnetController(context);
+        set(controller, "connected", true);
+        set(controller, "dnsReady", true);
+        set(controller, "routesReady", true);
+        set(controller, "routesJson", "[]");
+        set(controller, "settings",
+                new TailnetSettings("node", "", "https://control.example", true, ""));
+        // The whole loopback block stays direct on the Java side, mirroring
+        // the all-traffic WebView bypass (127.0.0.0/8 + ::1/128): a 127.x
+        // that is not 127.0.0.1 must not drift into the tailnet proxy.
+        assertFalse(controller.shouldProxyHost("127.0.0.1"));
+        assertFalse(controller.shouldProxyHost("127.5.6.7"));
+        assertFalse(controller.shouldProxyHost("::1"));
+        assertFalse(controller.shouldProxyHost("localhost"));
+    }
+
+    @Test public void defaultRouteProxiesEveryAddressFamily() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        TailnetController controller = new TailnetController(context);
+        set(controller, "connected", true);
+        set(controller, "dnsReady", true);
+        set(controller, "routesReady", true);
+        set(controller, "settings",
+                new TailnetSettings("node", "", "https://control.example", true, ""));
+        // A v4-only default route puts the WebView in all-traffic mode; the
+        // Java stack must proxy IPv6 public literals too, not go direct.
+        set(controller, "routesJson", "[\"0.0.0.0/0\"]");
+        assertTrue(controller.shouldProxyHost("1.2.3.4"));
+        assertTrue(controller.shouldProxyHost("2001:db8::1"));
+        // Without a default route, an IPv6 public literal matches no rule.
+        set(controller, "routesJson", "[\"100.64.0.0/10\"]");
+        assertFalse(controller.shouldProxyHost("2001:db8::1"));
+    }
+
+    @Test public void recoveringKeepsPrivateWindowWaiting() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        TailnetController controller = new TailnetController(context);
+        set(controller, "connected", true);
+        tsnetbridge.StatusCallback callback =
+                (tsnetbridge.StatusCallback) getObject(controller, "statusCallback");
+        callback.onStatus("recovering");
+        assertTrue("recovery must keep the private window waiting, not close it",
+                TailnetProxyState.isPending(context));
+        // The rebuilt proxy republishes a live snapshot, lifting the pending mark.
+        TailnetProxyState.publish(context, "127.42.9.9", 43210, false,
+                Arrays.asList(new String[0]));
+        assertTrue(TailnetProxyState.isUsable(context));
+        assertFalse(TailnetProxyState.isPending(context));
+        TailnetProxyState.clear(context);
+        assertFalse(TailnetProxyState.isActive(context));
     }
 
     @Test public void cidrMatchingFollowsPrefixBoundaries() {
