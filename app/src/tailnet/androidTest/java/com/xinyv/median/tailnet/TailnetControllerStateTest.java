@@ -239,9 +239,12 @@ public final class TailnetControllerStateTest {
         Context context = ApplicationProvider.getApplicationContext();
         TailnetController controller = new TailnetController(context);
         set(controller, "connected", true);
-        tsnetbridge.StatusCallback callback =
-                (tsnetbridge.StatusCallback) getObject(controller, "statusCallback");
-        callback.onStatus("recovering");
+        // The bridge callback type lives in the generated tsnetbridge package,
+        // which this test classpath does not expose; drive it reflectively.
+        Object callback = getObject(controller, "statusCallback");
+        Method onStatus = callback.getClass().getMethod("onStatus", String.class);
+        onStatus.setAccessible(true);
+        onStatus.invoke(callback, "recovering");
         assertTrue("recovery must keep the private window waiting, not close it",
                 TailnetProxyState.isPending(context));
         // The rebuilt proxy republishes a live snapshot, lifting the pending mark.
