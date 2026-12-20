@@ -78,6 +78,8 @@ final class TailnetController implements TailnetGateway {
     private volatile boolean recovering;
     private volatile long recoveryDeadline;
     private volatile boolean background;
+    /** Last watcher cadence requested of the bridge; observed by tests. */
+    private volatile long lastWatcherIntervalMs;
     private volatile String lastStatus = "";
     /** Guarded by lock: set when start() arrives during teardown. */
     private boolean pendingStart;
@@ -616,35 +618,45 @@ final class TailnetController implements TailnetGateway {
 
     /** App-lifecycle hook: slow periodic work and the watcher for battery relief. */
     @Override public void onBackground() {
+        boolean active;
         synchronized (lock) {
             // The flag tracks the app state unconditionally: a disconnect
             // while backgrounded must not leave it stale for the next
             // session (it would disable background throttling for good).
             background = true;
-            if (!connected) return;
+            active = connected;
         }
         main.removeCallbacks(networkRefresh);
         main.removeCallbacks(backgroundRefresh);
-        // Keep renewing the proxy snapshot at a slower cadence instead of
-        // pausing: a private window opened over the backgrounded main
-        // activity relies on a fresh snapshot to stay alive.
-        main.postDelayed(backgroundRefresh, BACKGROUND_REFRESH_MS);
+        if (active) {
+            // Keep renewing the proxy snapshot at a slower cadence instead of
+            // pausing: a private window opened over the backgrounded main
+            // activity relies on a fresh snapshot to stay alive.
+            main.postDelayed(backgroundRefresh, BACKGROUND_REFRESH_MS);
+        }
+        // Unconditional: a backgrounded disconnect must not leave the 5s
+        // poller running, and a connection that completes after the app is
+        // already backgrounded must inherit the slow cadence.
         setWatcherInterval(60_000L);
     }
 
     /** App-lifecycle hook: resume periodic refresh and the watcher cadence. */
     @Override public void onForeground() {
+        boolean active;
         synchronized (lock) {
             background = false;
-            if (!connected) return;
+            active = connected;
         }
         main.removeCallbacks(networkRefresh);
         main.removeCallbacks(backgroundRefresh);
+        if (active) {
+            main.postDelayed(networkRefresh, NETWORK_REFRESH_MS);
+        }
         setWatcherInterval(5_000L);
-        main.postDelayed(networkRefresh, NETWORK_REFRESH_MS);
     }
 
     private void setWatcherInterval(long ms) {
+        lastWatcherIntervalMs = ms;
         try {
             Tsnetbridge.setWatcherInterval(ms);
         } catch (RuntimeException | LinkageError ignored) {

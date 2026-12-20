@@ -3,6 +3,10 @@
 
 package com.xinyv.median;
 
+import com.xinyv.median.tailnet.TailnetGateway;
+
+import java.net.InetSocketAddress;
+import java.net.Proxy;
 import java.net.URL;
 import java.security.MessageDigest;
 import java.security.cert.Certificate;
@@ -35,12 +39,22 @@ final class TlsInspector {
 
     private TlsInspector() {}
 
-    static Result inspect(String rawUrl) throws Exception { return inspect(rawUrl, null); }
-
-    static Result inspect(String rawUrl, String userAgent) throws Exception {
+    static Result inspect(String rawUrl, String userAgent, TailnetGateway gateway) throws Exception {
         URL url = new URL(rawUrl);
         if (!"https".equalsIgnoreCase(url.getProtocol())) throw new IllegalArgumentException("当前页面不是 HTTPS");
-        HttpsURLConnection connection = (HttpsURLConnection) url.openConnection();
+        Proxy proxy = null;
+        if (gateway != null && gateway.shouldProxyHost(url.getHost())) {
+            // Fail closed: a host that must travel through the Tailnet proxy is
+            // never probed directly, even when the proxy is not ready.
+            if (!gateway.isConnected()) throw new IllegalStateException("Tailnet 代理未连接，无法探测证书");
+            String proxyHost = gateway.proxyHost();
+            int proxyPort = gateway.proxyPort();
+            if (proxyHost.length() == 0 || proxyPort <= 0) throw new IllegalStateException("Tailnet 代理地址不可用，无法探测证书");
+            proxy = new Proxy(Proxy.Type.HTTP, new InetSocketAddress(proxyHost, proxyPort));
+        }
+        HttpsURLConnection connection = proxy == null ?
+                (HttpsURLConnection) url.openConnection() :
+                (HttpsURLConnection) url.openConnection(proxy);
         try {
             connection.setConnectTimeout(10000);
             connection.setReadTimeout(10000);

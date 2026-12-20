@@ -6591,7 +6591,7 @@ public final class MainActivity extends Activity implements Runnable {
             @Override public void run() {
                 TlsInspector.Result value = null;
                 Exception failure = null;
-                try { value = TlsInspector.inspect(url, userAgent); } catch (Exception e) { failure = e; }
+                try { value = TlsInspector.inspect(url, userAgent, tailnet); } catch (Exception e) { failure = e; }
                 final TlsInspector.Result result = value;
                 final Exception error = failure;
                 uiHandler.post(new Runnable() {

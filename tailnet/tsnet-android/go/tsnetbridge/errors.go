@@ -59,6 +59,18 @@ func errorCode(err error) string {
 	return classifyText(err.Error())
 }
 
+// transientCode classifies a failed local operation (DNS query, status
+// fetch) that says nothing about whether the name exists. Such failures
+// must never be reported as CodeDNSNoMatch: the negative-origin memo keys
+// on that code, and a resolver hiccup would otherwise 403 internal
+// origins for the whole TTL.
+func transientCode(err error) string {
+	if err == nil {
+		return CodeIO
+	}
+	return errorCode(err)
+}
+
 // classifyText maps legacy/plain error strings onto a stable code. Used as a
 // fallback for errors that did not originate from this package's wrapping.
 func classifyText(s string) string {

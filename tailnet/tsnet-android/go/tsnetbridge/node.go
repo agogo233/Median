@@ -1068,7 +1068,7 @@ func (n *Node) QueryDNS(name, queryType string) (string, error) {
 	defer cancel()
 	raw, resolvers, err := lc.QueryDNS(ctx, name, strings.ToUpper(queryType))
 	if err != nil {
-		return "", bridgeErr(CodeDNSNoMatch, "dns query", err)
+		return "", bridgeErr(transientCode(err), "dns query", err)
 	}
 	view := struct {
 		Bytes     string   `json:"bytes"`
@@ -1131,7 +1131,21 @@ func (n *Node) resolveForProxy(host string) (string, error) {
 			return ips[0], nil
 		}
 	}
-	return "", bridgeErr(CodeDNSNoMatch, fmt.Sprintf("proxy resolve %q", host), lastErr)
+	return "", resolveFailureError(host, lastErr)
+}
+
+// resolveFailureError classifies a proxy resolution that produced no
+// addresses. Only when every probe returned a well-formed response (lastErr
+// is nil: the resolver answered, the name simply has no records) is the
+// negative definitive. When at least one probe failed in transport the
+// transient classification is preserved so the negative-origin memo does not
+// turn a resolver hiccup into an NXDOMAIN verdict.
+func resolveFailureError(host string, lastErr error) error {
+	msg := fmt.Sprintf("proxy resolve %q", host)
+	if lastErr == nil {
+		return bridgeErr(CodeDNSNoMatch, msg, nil)
+	}
+	return bridgeErr(transientCode(lastErr), msg, lastErr)
 }
 
 // checkProxyTarget rejects HTTP proxy dials whose resolved target cannot be
@@ -1264,13 +1278,13 @@ func (n *Node) Resolve(host string) (ips []string, err error) {
 	}
 	lc, err := srv.LocalClient()
 	if err != nil {
-		return nil, bridgeErr(CodeDNSNoMatch, fmt.Sprintf("resolve %q", host), err)
+		return nil, bridgeErr(transientCode(err), fmt.Sprintf("resolve %q", host), err)
 	}
 	ctx, cancel := context.WithTimeout(n.dialCtx(), 10*time.Second)
 	defer cancel()
 	st, err := lc.Status(ctx)
 	if err != nil || st == nil {
-		return nil, bridgeErr(CodeDNSNoMatch, fmt.Sprintf("resolve %q: status", host), err)
+		return nil, bridgeErr(transientCode(err), fmt.Sprintf("resolve %q: status", host), err)
 	}
 	ip, ok := matchPeerIP(st, host)
 	if !ok {

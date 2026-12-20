@@ -475,6 +475,20 @@ func TestHTTPProxyOriginNegativeCache(t *testing.T) {
 		t.Fatalf("transient failures must not be memoized; resolver queried %d times, want 4", got)
 	}
 
+	// Timeouts are transient too: they must stay out of the memo so a
+	// resolver hiccup cannot 403 a genuinely internal origin for the TTL.
+	node.resolveForTest = func(host string) (string, error) {
+		mu.Lock()
+		queries++
+		mu.Unlock()
+		return "", bridgeErr(CodeTimeout, "test: timeout", nil)
+	}
+	node.isInternalProxyOrigin("slow.example")
+	node.isInternalProxyOrigin("slow.example")
+	if got := queryCount(); got != 6 {
+		t.Fatalf("timeout failures must not be memoized; resolver queried %d times, want 6", got)
+	}
+
 	// Internal verdicts stay fresh: every request re-resolves.
 	node.resolveForTest = func(host string) (string, error) {
 		mu.Lock()
@@ -488,8 +502,33 @@ func TestHTTPProxyOriginNegativeCache(t *testing.T) {
 	if !node.isInternalProxyOrigin("peer.example") {
 		t.Fatal("a host resolving to a CGNAT tailnet IP must classify as internal")
 	}
-	if got := queryCount(); got != 6 {
-		t.Fatalf("internal verdicts must not be memoized; resolver queried %d times, want 6", got)
+	if got := queryCount(); got != 8 {
+		t.Fatalf("internal verdicts must not be memoized; resolver queried %d times, want 8", got)
+	}
+}
+
+// TestResolveFailureClassification pins the real resolver path's error
+// taxonomy (the stub-based memo tests above cannot see it): only when every
+// probe answered with no records is the negative definitive; a failed probe
+// in either record type keeps its transient classification, so the memo
+// never turns a resolver hiccup into an NXDOMAIN verdict.
+func TestResolveFailureClassification(t *testing.T) {
+	cases := []struct {
+		name    string
+		lastErr error
+		want    string
+	}{
+		{"all probes answered empty", nil, CodeDNSNoMatch},
+		{"timeout probe failure", errors.New("query timeout"), CodeTimeout},
+		{"io probe failure", errors.New("connection refused"), CodeIO},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := resolveFailureError("nas.example", tc.lastErr)
+			if got := errorCode(err); got != tc.want {
+				t.Fatalf("errorCode = %q, want %q (err=%v)", got, tc.want, err)
+			}
+		})
 	}
 }
 

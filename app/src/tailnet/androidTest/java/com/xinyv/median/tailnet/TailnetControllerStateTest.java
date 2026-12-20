@@ -1,5 +1,6 @@
 package com.xinyv.median.tailnet;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
@@ -63,6 +64,24 @@ public final class TailnetControllerStateTest {
         assertTrue(get(controller, "background"));
         controller.onForeground();
         assertFalse(get(controller, "background"));
+    }
+
+    @Test public void watcherCadenceTracksLifecycleEvenWhenDisconnected() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        TailnetController controller = new TailnetController(context);
+        // Regression: the cadence switch used to sit behind an early return
+        // on `!connected`, so a backgrounded disconnect left the 5s poller
+        // running and a foreground connect inherited the slow 60s cadence.
+        controller.onBackground();
+        assertEquals(60_000L, (Long) getObject(controller, "lastWatcherIntervalMs"));
+        controller.onForeground();
+        assertEquals(5_000L, (Long) getObject(controller, "lastWatcherIntervalMs"));
+        set(controller, "connected", true);
+        controller.onBackground();
+        assertEquals(60_000L, (Long) getObject(controller, "lastWatcherIntervalMs"));
+        set(controller, "connected", false);
+        controller.onForeground();
+        assertEquals(5_000L, (Long) getObject(controller, "lastWatcherIntervalMs"));
     }
 
     @Test public void startDuringTeardownIsHonored() throws Exception {
