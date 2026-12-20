@@ -73,15 +73,15 @@ public final class TailnetControllerStateTest {
         // on `!connected`, so a backgrounded disconnect left the 5s poller
         // running and a foreground connect inherited the slow 60s cadence.
         controller.onBackground();
-        assertEquals(60_000L, (Long) getObject(controller, "lastWatcherIntervalMs"));
+        assertEquals(60_000L, ((Number) getObject(controller, "lastWatcherIntervalMs")).longValue());
         controller.onForeground();
-        assertEquals(5_000L, (Long) getObject(controller, "lastWatcherIntervalMs"));
+        assertEquals(5_000L, ((Number) getObject(controller, "lastWatcherIntervalMs")).longValue());
         set(controller, "connected", true);
         controller.onBackground();
-        assertEquals(60_000L, (Long) getObject(controller, "lastWatcherIntervalMs"));
+        assertEquals(60_000L, ((Number) getObject(controller, "lastWatcherIntervalMs")).longValue());
         set(controller, "connected", false);
         controller.onForeground();
-        assertEquals(5_000L, (Long) getObject(controller, "lastWatcherIntervalMs"));
+        assertEquals(5_000L, ((Number) getObject(controller, "lastWatcherIntervalMs")).longValue());
     }
 
     @Test public void startDuringTeardownIsHonored() throws Exception {
