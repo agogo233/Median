@@ -79,4 +79,7 @@ adb install -r median-tailnet-debug.apk
 - 镜像一致：全量代理模式 WebView 的 loopback bypass 由 `127.0.0.1`/`[::1]` 扩为 `127.0.0.0/8`/`::1/128`，与 `shouldProxyHost` 的 127/8 判定对齐；默认路由（全量/拆分半区）下 `shouldProxyHost` 对任意地址族（含 IPv6 字面量）返回 true，消除仅 v4 默认路由时 Java 直连 v6 的不一致。
 - 恢复期：`recovering`/`error`（已连接）分支由 `clear` 改 `publishPending`，主进程恢复循环每 tick 刷新 pending 标记；私有窗口仅在"已应用代理且标记新鲜（≤60s）"时等待重建，否则 fail-closed 关窗，健康窗口不再被 10s guard 误杀。
 - 脚本网络：GM_xmlhttpRequest 的本地判定先做纯字符串的 `isTailnetTargetLocal` 短路，MagicDNS 名不再白等一次系统 NXDOMAIN 才放行。
+- UDP 双栈：UDP 句柄按节点自身地址族各绑一个 socket（`udp4`/`udp6`；tsnet 的 `udp` 会按绑定地址转成单一族），`SendTo` 按解析出的目标地址族选 socket，v6-only 目标不再必然失败；数据面重建同样按族重绑。
+- 代理错误可诊断：普通 HTTP 转发在上游写失败/读响应失败（含 upgrade 路径）时向客户端回写 502，不再只给裸 EOF。
+- 解析延迟：`resolveForProxy` 并发查询 A/AAAA（A 优先），v6-only 名称不再串行加倍等待。
 

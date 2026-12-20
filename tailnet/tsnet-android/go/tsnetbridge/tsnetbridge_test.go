@@ -58,7 +58,7 @@ func TestUDPTableOpenClose(t *testing.T) {
 	if err != nil {
 		t.Skipf("udp listen unavailable: %v", err)
 	}
-	s := &UDPSocket{pc: pc}
+	s := &UDPSocket{pcs: map[string]net.PacketConn{"udp4": pc}}
 	if s.LocalPort() == 0 {
 		t.Fatal("expected ephemeral port assigned")
 	}

@@ -6,6 +6,8 @@ import (
 	"net"
 	"sync"
 	"time"
+
+	"tailscale.com/tsnet"
 )
 
 // UDPSocket is a per-app UDP handle. SendTo routes datagrams through the
@@ -13,7 +15,8 @@ import (
 type UDPSocket struct {
 	id     int
 	node   *Node
-	pc     net.PacketConn
+	pcs    map[string]net.PacketConn // "udp4"/"udp6" → socket bound on the node's own tailnet IPs
+	last   net.PacketConn            // socket of the last SendTo; the reply arrives on it
 	mu     sync.Mutex
 	closed bool
 }
@@ -39,21 +42,19 @@ func (n *Node) OpenUDP(listenPort int) (*UDPSocket, error) {
 	// Bind on the tailnet via tsnet's packet conn so outbound datagrams ride
 	// the userspace stack. We do not listen for inbound flows here (app is
 	// client-only per requirements), but the same handle could be extended.
-	// tsnet.ListenPacket requires a valid IP (no wildcard). Use the node's
-	// own tailnet IP as the bind address.
-	selfIP, err := tailnetSelfIP(srv)
-	if err != nil {
-		return nil, fmt.Errorf("tsnetbridge: udp open: %w", err)
-	}
+	// tsnet.ListenPacket requires a valid IP (no wildcard) and maps "udp" to
+	// udp4/udp6 by the bind address family, so a single dual-stack socket is
+	// unavailable: bind one socket per family so targets resolved to either
+	// family have a matching source socket.
 	// UDP over tsnet needs an established disco/DERP path to the peer before
 	// datagrams flow. A quick TCP round trip to the same node warms it up.
 	// Best effort: UDP still works between nodes that already share paths.
 	n.warmupDial(srv)
-	pc, err := srv.ListenPacket("udp4", net.JoinHostPort(selfIP, "0"))
+	pcs, err := openUDPConns(srv)
 	if err != nil {
 		return nil, fmt.Errorf("tsnetbridge: udp open: %w", err)
 	}
-	s := &UDPSocket{node: n, pc: pc}
+	s := &UDPSocket{node: n, pcs: pcs}
 	t := n.udpTable()
 	t.mu.Lock()
 	t.next++
@@ -73,6 +74,43 @@ func (n *Node) OpenUDP(listenPort int) (*UDPSocket, error) {
 	return s, nil
 }
 
+// openUDPConns binds one packet conn per tailnet address family the node
+// owns (v4 and v6), so a target resolved to either family has a matching
+// source socket. At least one socket must bind.
+func openUDPConns(srv *tsnet.Server) (map[string]net.PacketConn, error) {
+	ips, err := tailnetSelfIPs(srv)
+	if err != nil {
+		return nil, err
+	}
+	pcs := make(map[string]net.PacketConn, len(ips))
+	var firstErr error
+	for _, ip := range ips {
+		parsed := net.ParseIP(ip)
+		if parsed == nil {
+			continue
+		}
+		network := "udp4"
+		if parsed.To4() == nil {
+			network = "udp6"
+		}
+		pc, lerr := srv.ListenPacket(network, net.JoinHostPort(ip, "0"))
+		if lerr != nil {
+			if firstErr == nil {
+				firstErr = lerr
+			}
+			continue
+		}
+		pcs[network] = pc
+	}
+	if len(pcs) == 0 {
+		if firstErr == nil {
+			firstErr = fmt.Errorf("tsnetbridge: no udp socket could be bound")
+		}
+		return nil, firstErr
+	}
+	return pcs, nil
+}
+
 func (n *Node) udpTable() *udpTable {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -89,13 +127,26 @@ func (s *UDPSocket) ID() int { return s.id }
 func (s *UDPSocket) isRunning() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.pc != nil && !s.closed
+	return !s.closed && len(s.pcs) > 0
+}
+
+// anyPCLocked returns a representative socket (IPv4 preferred). Caller holds s.mu.
+func (s *UDPSocket) anyPCLocked() net.PacketConn {
+	if pc := s.pcs["udp4"]; pc != nil {
+		return pc
+	}
+	for _, pc := range s.pcs {
+		if pc != nil {
+			return pc
+		}
+	}
+	return nil
 }
 
 // LocalPort returns the tailnet-side bound port.
 func (s *UDPSocket) LocalPort() int {
 	s.mu.Lock()
-	pc := s.pc
+	pc := s.anyPCLocked()
 	s.mu.Unlock()
 	if pc == nil {
 		return 0
@@ -122,9 +173,9 @@ func (s *UDPSocket) SendTo(host string, port int, payload []byte) (err error) {
 	}()
 	s.mu.Lock()
 	closed := s.closed
-	pc := s.pc
+	open := len(s.pcs) > 0
 	s.mu.Unlock()
-	if closed || pc == nil {
+	if closed || !open {
 		return errors.New("tsnetbridge: udp socket closed")
 	}
 	if s.node == nil {
@@ -141,8 +192,27 @@ func (s *UDPSocket) SendTo(host string, port int, payload []byte) (err error) {
 	if addrIP == nil {
 		return errors.New("tsnetbridge: udp target did not resolve to an IP")
 	}
+	network := udpNetworkForTarget(addrIP)
+	s.mu.Lock()
+	pc := s.pcs[network]
+	if pc != nil && !s.closed {
+		// Replies to this datagram arrive on the socket that sent it.
+		s.last = pc
+	}
+	s.mu.Unlock()
+	if pc == nil {
+		return fmt.Errorf("tsnetbridge: udp: no %s tailnet socket", network)
+	}
 	_, err = pc.WriteTo(payload, &net.UDPAddr{IP: addrIP, Port: port})
 	return err
+}
+
+// udpNetworkForTarget picks the socket family for a resolved target IP.
+func udpNetworkForTarget(ip net.IP) string {
+	if ip.To4() == nil {
+		return "udp6"
+	}
+	return "udp4"
 }
 
 // UDPRcv is the result of a single UDP receive: the received payload and the
@@ -166,7 +236,10 @@ func (s *UDPSocket) RecvFrom(timeoutMs int) (rcv *UDPRcv, err error) {
 	}()
 	s.mu.Lock()
 	closed := s.closed
-	pc := s.pc
+	pc := s.last
+	if pc == nil {
+		pc = s.anyPCLocked()
+	}
 	s.mu.Unlock()
 	if closed || pc == nil {
 		return nil, errors.New("tsnetbridge: udp socket closed")
@@ -198,29 +271,38 @@ func (s *UDPSocket) Close() (err error) {
 		return nil
 	}
 	s.closed = true
-	pc := s.pc
-	s.pc = nil
+	pcs := s.pcs
+	s.pcs = nil
+	s.last = nil
 	s.mu.Unlock()
 	if s.node != nil {
 		s.node.dropUDPWant(s.id)
 	}
-	if pc != nil {
-		return pc.Close()
+	var firstErr error
+	for _, pc := range pcs {
+		if pc != nil {
+			if cerr := pc.Close(); cerr != nil && firstErr == nil {
+				firstErr = cerr
+			}
+		}
 	}
-	return nil
+	return firstErr
 }
 
-// closePC releases the current packet conn without touching desired-state
+// closePC releases the current packet conns without touching desired-state
 // bookkeeping or the closed flag: node teardown before a restart must keep
-// the handle wanted so rebuildDataPlane can re-bind it. Only pc==nil marks
-// the transient down window; s.closed stays reserved for user Close().
+// the handle wanted so rebuildDataPlane can re-bind it. Only an empty pc map
+// marks the transient down window; s.closed stays reserved for user Close().
 func (s *UDPSocket) closePC() {
 	s.mu.Lock()
-	pc := s.pc
-	s.pc = nil
+	pcs := s.pcs
+	s.pcs = nil
+	s.last = nil
 	s.mu.Unlock()
-	if pc != nil {
-		pc.Close()
+	for _, pc := range pcs {
+		if pc != nil {
+			pc.Close()
+		}
 	}
 }
 

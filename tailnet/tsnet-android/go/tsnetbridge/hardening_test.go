@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -75,7 +76,7 @@ func TestUDPSendToTargetGate(t *testing.T) {
 	}
 	defer pc.Close()
 	n := &Node{}
-	s := &UDPSocket{id: 1, node: n, pc: pc}
+	s := &UDPSocket{id: 1, node: n, pcs: map[string]net.PacketConn{"udp4": pc}}
 	defer s.Close()
 
 	if err := s.SendTo("8.8.8.8", 9, []byte("x")); err == nil || errorCode(err) != CodeAccessDenied {
@@ -84,6 +85,28 @@ func TestUDPSendToTargetGate(t *testing.T) {
 	// A name that cannot resolve through the node fails closed before send.
 	if err := s.SendTo("missing.invalid", 9, []byte("x")); err == nil {
 		t.Fatal("unresolved udp target must not send")
+	}
+}
+
+// TestUDPSendToPicksFamilySocket pins the dual-stack split: the handle binds
+// one socket per tailnet address family, and a target resolved to a family
+// without a socket fails before any datagram is written.
+func TestUDPSendToPicksFamilySocket(t *testing.T) {
+	if got := udpNetworkForTarget(net.ParseIP("100.64.0.7")); got != "udp4" {
+		t.Fatalf("v4 network = %q, want udp4", got)
+	}
+	if got := udpNetworkForTarget(net.ParseIP("fd7a:115c:a1e0::7")); got != "udp6" {
+		t.Fatalf("v6 network = %q, want udp6", got)
+	}
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Skipf("udp listen unavailable: %v", err)
+	}
+	s := &UDPSocket{id: 1, node: &Node{}, pcs: map[string]net.PacketConn{"udp4": pc}}
+	defer s.Close()
+	if err := s.SendTo("fd7a:115c:a1e0::1", 9, []byte("x")); err == nil ||
+		!strings.Contains(err.Error(), "udp6") {
+		t.Fatalf("v6 target without a udp6 socket = %v, want udp6 socket error", err)
 	}
 }
 

@@ -177,6 +177,49 @@ func TestHTTPProxyPlain(t *testing.T) {
 	}
 }
 
+// TestHTTPProxyUpstreamFailureReturns502 pins the best-effort 502 written to
+// the client when the upstream hangs up without answering: a bare EOF would
+// leave the client unable to tell a proxy failure from an origin failure.
+func TestHTTPProxyUpstreamFailureReturns502(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, e := ln.Accept()
+			if e != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	n := NewNodeForTest(ln.Addr().(*net.TCPAddr).Port)
+	port, err := n.StartHTTPProxy(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.StopHTTPProxy()
+
+	c, err := net.Dial("tcp", "127.0.0.1:"+strconv.Itoa(port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	fmt.Fprintf(c, "GET http://origin.test/plain HTTP/1.1\r\nHost: origin.test\r\nOrigin: http://100.64.0.1\r\n\r\n")
+	br := bufio.NewReader(c)
+	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodGet})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("upstream failure status = %d, want 502", resp.StatusCode)
+	}
+}
+
 // TestHTTPProxyLifecycle verifies start/repeat-start/stop semantics.
 func TestHTTPProxyLifecycle(t *testing.T) {
 	n := NewNodeForTest(0)

@@ -1115,20 +1115,41 @@ func (n *Node) resolveForProxy(host string) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(n.dialCtx(), 10*time.Second)
 	defer cancel()
+	// Query A and AAAA concurrently: a serial pair doubles the latency for
+	// v6-only names. A is still preferred when both answer.
+	type dnsProbe struct {
+		ips []string
+		err error
+	}
+	probes := make([]dnsProbe, 2)
+	var wg sync.WaitGroup
+	for i, qtype := range []string{"A", "AAAA"} {
+		wg.Add(1)
+		go func(i int, qtype string) {
+			defer wg.Done()
+			raw, _, qerr := lc.QueryDNS(ctx, name, qtype)
+			if qerr != nil {
+				probes[i].err = qerr
+				return
+			}
+			ips, perr := parseDNSAddresses(raw)
+			if perr != nil {
+				probes[i].err = perr
+				return
+			}
+			probes[i].ips = ips
+		}(i, qtype)
+	}
+	wg.Wait()
+	for _, probe := range probes {
+		if len(probe.ips) > 0 {
+			return probe.ips[0], nil
+		}
+	}
 	var lastErr error
-	for _, qtype := range []string{"A", "AAAA"} {
-		raw, _, qerr := lc.QueryDNS(ctx, name, qtype)
-		if qerr != nil {
-			lastErr = qerr
-			continue
-		}
-		ips, perr := parseDNSAddresses(raw)
-		if perr != nil {
-			lastErr = perr
-			continue
-		}
-		if len(ips) > 0 {
-			return ips[0], nil
+	for _, probe := range probes {
+		if probe.err != nil {
+			lastErr = probe.err
 		}
 	}
 	return "", resolveFailureError(host, lastErr)
@@ -1569,35 +1590,42 @@ func (c *Conn) SetDeadline(t time.Time) (err error) {
 	return c.c.SetDeadline(t)
 }
 
-// tailnetSelfIP returns the node's own tailnet IP (IPv4 preferred) from the
-// last synced netmap. tsnet's ListenPacket requires a concrete IP.
-func tailnetSelfIP(srv *tsnet.Server) (string, error) {
+// tailnetSelfIPs returns the node's own tailnet IPs (IPv4 first) from the
+// last synced netmap. tsnet's ListenPacket requires a concrete IP, and a
+// packet conn is single-family, so UDP handles bind one socket per family.
+func tailnetSelfIPs(srv *tsnet.Server) ([]string, error) {
 	lc, err := srv.LocalClient()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	st, err := lc.Status(ctx)
 	if err != nil || st == nil || st.Self == nil {
-		return "", fmt.Errorf("tsnetbridge: no self status: %v", err)
+		return nil, fmt.Errorf("tsnetbridge: no self status: %v", err)
 	}
+	var ips []string
 	for _, ip := range st.Self.TailscaleIPs {
 		if ip.Is4() {
-			return ip.String(), nil
+			ips = append(ips, ip.String())
 		}
 	}
-	if len(st.Self.TailscaleIPs) > 0 {
-		return st.Self.TailscaleIPs[0].String(), nil
+	for _, ip := range st.Self.TailscaleIPs {
+		if !ip.Is4() {
+			ips = append(ips, ip.String())
+		}
 	}
-	return "", fmt.Errorf("tsnetbridge: node has no tailnet IP yet")
+	if len(ips) == 0 {
+		return nil, fmt.Errorf("tsnetbridge: node has no tailnet IP yet")
+	}
+	return ips, nil
 }
 
 // reattachUdp re-binds a surviving UDP handle onto a fresh packet conn after
 // a node restart, keeping the handle (and its id) usable to the app.
 func (n *Node) reattachUdp(s *UDPSocket) error {
 	s.mu.Lock()
-	alive := !s.closed && s.pc != nil
+	alive := !s.closed && len(s.pcs) > 0
 	s.mu.Unlock()
 	if alive {
 		return nil
@@ -1606,11 +1634,7 @@ func (n *Node) reattachUdp(s *UDPSocket) error {
 	if srv == nil {
 		return ErrNotRunning
 	}
-	selfIP, err := tailnetSelfIP(srv)
-	if err != nil {
-		return err
-	}
-	pc, err := srv.ListenPacket("udp4", net.JoinHostPort(selfIP, "0"))
+	pcs, err := openUDPConns(srv)
 	if err != nil {
 		return err
 	}
@@ -1619,10 +1643,15 @@ func (n *Node) reattachUdp(s *UDPSocket) error {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
-		_ = pc.Close()
+		for _, pc := range pcs {
+			if pc != nil {
+				_ = pc.Close()
+			}
+		}
 		return nil
 	}
-	s.pc = pc
+	s.pcs = pcs
+	s.last = nil
 	s.closed = false
 	s.mu.Unlock()
 	n.udpTable().readd(s.id, s)

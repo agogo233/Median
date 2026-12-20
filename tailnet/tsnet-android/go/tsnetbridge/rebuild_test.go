@@ -141,17 +141,17 @@ func TestUdpClosePCVsClose(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	s := &UDPSocket{node: &Node{}, id: 5, pc: pc}
+	s := &UDPSocket{node: &Node{}, id: 5, pcs: map[string]net.PacketConn{"udp4": pc}}
 	s.closePC()
 	s.mu.Lock()
-	closed, hasPC := s.closed, s.pc != nil
+	closed, hasPC := s.closed, len(s.pcs) > 0
 	s.mu.Unlock()
 	if closed || hasPC {
 		t.Fatalf("closePC must keep the handle reattachable (closed=%v pcSet=%v)", closed, hasPC)
 	}
 
 	pc2, _ := net.ListenPacket("udp", "127.0.0.1:0")
-	s2 := &UDPSocket{node: &Node{}, id: 6, pc: pc2}
+	s2 := &UDPSocket{node: &Node{}, id: 6, pcs: map[string]net.PacketConn{"udp4": pc2}}
 	if err := s2.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}

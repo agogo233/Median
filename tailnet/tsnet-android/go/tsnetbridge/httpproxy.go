@@ -423,6 +423,9 @@ func (s *httpProxyServer) handleHTTP(c *deadlineConn, req *http.Request, br *buf
 		if s.node != nil {
 			s.node.logf("http proxy: write %s:%s failed: %v", host, port, err)
 		}
+		// Nothing has been written to the client yet: a bare EOF would leave
+		// it unable to tell a proxy failure from an origin failure.
+		writeProxyStatus(c, http.StatusBadGateway)
 		return
 	}
 	tr := bufio.NewReader(td)
@@ -451,6 +454,8 @@ func (s *httpProxyServer) handleHTTP(c *deadlineConn, req *http.Request, br *buf
 			if s.node != nil {
 				s.node.logf("http proxy: upgrade response %s:%s failed: %v", host, port, rerr)
 			}
+			// The 101 has not been sent yet: report the upstream failure.
+			writeProxyStatus(c, http.StatusBadGateway)
 			return
 		}
 		defer resp.Body.Close()
@@ -471,6 +476,7 @@ func (s *httpProxyServer) handleHTTP(c *deadlineConn, req *http.Request, br *buf
 		if s.node != nil {
 			s.node.logf("http proxy: response %s:%s failed: %v", host, port, rerr)
 		}
+		writeProxyStatus(c, http.StatusBadGateway)
 		return
 	}
 	defer resp.Body.Close()
