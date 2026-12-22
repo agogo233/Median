@@ -256,6 +256,38 @@ public final class TailnetControllerStateTest {
         assertFalse(TailnetProxyState.isActive(context));
     }
 
+    @Test public void emptyRouteSnapshotIsRecognizedButMalformedIsNot() {
+        assertTrue("an empty snapshot must trigger the all-traffic fallback",
+                TailnetProxyRules.routesEmpty("[]"));
+        assertFalse("a shared subnet is a non-empty snapshot",
+                TailnetProxyRules.routesEmpty("[\"192.168.1.0/24\"]"));
+        assertTrue("default routes add no shareable subnet (allTraffic is handled separately)",
+                TailnetProxyRules.routesEmpty("[\"0.0.0.0/0\"]"));
+        assertFalse("unparseable snapshots keep the existing !routesReady fallback",
+                TailnetProxyRules.routesEmpty("not-json"));
+    }
+
+    @Test public void proxyFingerprintTracksTheWholeOverride() {
+        androidx.webkit.ProxyConfig.Builder first = new androidx.webkit.ProxyConfig.Builder();
+        first.addProxyRule("http://127.42.0.9:43210", androidx.webkit.ProxyConfig.MATCH_ALL_SCHEMES);
+        first.addBypassRule("100.64.0.0/10");
+        first.addBypassRule("localhost");
+        androidx.webkit.ProxyConfig.Builder reordered = new androidx.webkit.ProxyConfig.Builder();
+        reordered.addProxyRule("http://127.42.0.9:43210", androidx.webkit.ProxyConfig.MATCH_ALL_SCHEMES);
+        reordered.addBypassRule("localhost");
+        reordered.addBypassRule("100.64.0.0/10");
+        androidx.webkit.ProxyConfig.Builder changed = new androidx.webkit.ProxyConfig.Builder();
+        changed.addProxyRule("http://127.42.0.9:43211", androidx.webkit.ProxyConfig.MATCH_ALL_SCHEMES);
+        changed.addBypassRule("100.64.0.0/10");
+        changed.addBypassRule("localhost");
+        String base = TailnetProxyRules.proxyFingerprint("127.42.0.9", 43210, first.build());
+        assertEquals(base, TailnetProxyRules.proxyFingerprint("127.42.0.9", 43210, first.build()));
+        assertFalse("bypass rule order can change match semantics",
+                base.equals(TailnetProxyRules.proxyFingerprint("127.42.0.9", 43210, reordered.build())));
+        assertFalse("a new local port must re-apply the override",
+                base.equals(TailnetProxyRules.proxyFingerprint("127.42.0.9", 43211, changed.build())));
+    }
+
     @Test public void cidrMatchingFollowsPrefixBoundaries() {
         assertTrue(TailnetProxyRules.cidrContains("100.64.0.0/10", "100.64.0.1"));
         assertTrue(TailnetProxyRules.cidrContains("100.64.0.0/10", "100.127.255.254"));

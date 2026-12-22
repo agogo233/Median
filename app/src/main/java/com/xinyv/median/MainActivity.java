@@ -231,6 +231,8 @@ public final class MainActivity extends Activity implements Runnable {
     private String adPickToken;
     private String qrToken;
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private int tailnetStatusPollLeft;
+    private int tailnetStatusPollGen;
     private ExecutorService startupExecutor;
     private StartupDataLoader startupDataLoader;
     private ExecutorService webViewStartupExecutor;
@@ -6784,6 +6786,34 @@ public final class MainActivity extends Activity implements Runnable {
         });
     }
 
+    private boolean tailnetSheetIsShowing() {
+        View panel = activeOverlayPanel;
+        if (panel == null || !activeOverlaySheet) return false;
+        View heading = panel.findViewWithTag(SHEET_TAG_PRIMARY);
+        return heading instanceof TextView && "Tailnet".equals(((TextView) heading).getText().toString());
+    }
+
+    /**
+     * The connect result arrives seconds after the tap; re-render the sheet
+     * while the gateway is still starting so the user sees "已连接" without
+     * having to leave and reopen the settings panel.
+     */
+    private void pollTailnetConnectStatus(final int remaining) {
+        final int generation = ++tailnetStatusPollGen;
+        tailnetStatusPollLeft = remaining;
+        uiHandler.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (activityDestroyed || tailnet == null || generation != tailnetStatusPollGen
+                        || --tailnetStatusPollLeft <= 0 || !tailnetSheetIsShowing()) return;
+                boolean starting = tailnet.isStarting();
+                // The final poll (isStarting false) still re-renders once so the
+                // connected/error result replaces the "连接中…" row.
+                showTailnetSettings();
+                if (starting) pollTailnetConnectStatus(tailnetStatusPollLeft);
+            }
+        }, 1000L);
+    }
+
     private void showTailnetSettings() {
         if (tailnet == null || !tailnet.isAvailable()) {
             toast("当前构建未包含 Tailnet 支持");
@@ -6821,11 +6851,10 @@ public final class MainActivity extends Activity implements Runnable {
                                 tailnet.start();
                                 toast("正在连接 Tailnet");
                             }
-                            uiHandler.postDelayed(new Runnable() {
-                                @Override public void run() {
-                                    if (!activityDestroyed) showTailnetSettings();
-                                }
-                            }, 500L);
+                            // Row taps dismiss the sheet before onItem runs;
+                            // reopen it so the poll has a live panel to refresh.
+                            showTailnetSettings();
+                            pollTailnetConnectStatus(20);
                         } else if (which == 1) {
                             showTailnetConfigDialog();
                         } else if (which == 2) {

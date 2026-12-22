@@ -68,6 +68,40 @@ final class TailnetProxyRules {
         }
     }
 
+    /**
+     * True when the routes JSON parsed cleanly but contains no shareable
+     * subnet CIDR. An empty snapshot is legitimate during startup (before
+     * the control plane pushes the peer routes), but must not be mistaken for
+     * "no internal destinations": in reverse-bypass mode that would leave
+     * every subnet-router target direct. Parsing failures are NOT reported
+     * here — the caller's existing !routesReady fallback handles them.
+     */
+    static boolean routesEmpty(String json) {
+        if (json == null || json.length() == 0) return false;
+        try {
+            JSONArray routes = new JSONArray(json);
+            for (int i = 0; i < routes.length(); i++) {
+                String route = routes.optString(i, "").trim();
+                if (route.length() > 0 && route.indexOf('/') > 0 && !isDefaultRoute(route))
+                    return false;
+            }
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * Stable identity of a WebView proxy override. Chromium rebuilds its
+     * network stack on every setProxyOverride, aborting in-flight requests,
+     * so an identical config must never be sent twice. Rule order matters
+     * (later bypass rules override earlier ones), hence the ordered join.
+     */
+    static String proxyFingerprint(String host, int port, ProxyConfig config) {
+        return config.isReverseBypassEnabled() + "|" + host + ":" + port
+                + "|" + String.join("\n", config.getBypassRules());
+    }
+
     /** True when the routes JSON carries a full or split default route. */
     static boolean routesContainDefault(String json) {
         if (json == null || json.length() == 0) return false;

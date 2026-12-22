@@ -75,6 +75,10 @@ final class TailnetController implements TailnetGateway {
     private volatile boolean dnsReady;
     private volatile boolean routesReady;
     private volatile boolean proxyApplied;
+    /** Identity of the proxy override Chromium is currently running with. */
+    private volatile String lastProxyFingerprint = "";
+    /** Invalidates a late setProxyOverride callback after a clear/new apply. */
+    private volatile long proxyApplyGen;
     private volatile boolean recovering;
     private volatile long recoveryDeadline;
     private volatile boolean background;
@@ -788,6 +792,9 @@ final class TailnetController implements TailnetGateway {
                 dnsReady = dns != null && dns.length() > 0;
                 routesReady = routes != null;
             }
+            // Always re-post: applyProxy also refreshes the private-window
+            // snapshot (90s TTL), while its fingerprint check suppresses the
+            // costly setProxyOverride when nothing changed.
             main.post(new Runnable() {
                 @Override public void run() { applyProxy(); }
             });
@@ -886,7 +893,11 @@ final class TailnetController implements TailnetGateway {
             return;
         }
         boolean allTraffic = exitNode.length() > 0 || !dnsOk || !routesOk
-                || TailnetProxyRules.routesContainDefault(routes);
+                || TailnetProxyRules.routesContainDefault(routes)
+                // An empty-but-valid snapshot must not silently narrow the
+                // reverse-bypass include set: subnet-router targets would go
+                // direct while the app reports "connected".
+                || TailnetProxyRules.routesEmpty(routes);
         if (!allTraffic && !WebViewFeature.isFeatureSupported(
                 WebViewFeature.PROXY_OVERRIDE_REVERSE_BYPASS)) {
             allTraffic = true;
@@ -920,15 +931,25 @@ final class TailnetController implements TailnetGateway {
             builder.addBypassRule("::1/128");
         }
         ProxyConfig config = builder.build();
+        String fingerprint = TailnetProxyRules.proxyFingerprint(host, port, config);
+        boolean unchanged = proxyApplied && fingerprint.equals(lastProxyFingerprint);
+        final long generation;
+        synchronized (lock) { generation = ++proxyApplyGen; }
         try {
-            ProxyController.getInstance().setProxyOverride(config, mainExecutor, new Runnable() {
-                @Override public void run() {
-                    proxyApplied = true;
-                    synchronized (lock) {
-                        if (lastError.startsWith("WebView 代理")) lastError = "";
+            if (!unchanged) {
+                ProxyController.getInstance().setProxyOverride(config, mainExecutor, new Runnable() {
+                    @Override public void run() {
+                        if (generation != proxyApplyGen) return;
+                        proxyApplied = true;
+                        lastProxyFingerprint = fingerprint;
+                        synchronized (lock) {
+                            if (lastError.startsWith("WebView 代理")) lastError = "";
+                        }
                     }
-                }
-            });
+                });
+            }
+            // Refresh the snapshot even when the override is unchanged: its TTL
+            // is 90s and private windows fail closed once it expires.
             TailnetProxyState.publish(context, host, port, config.isReverseBypassEnabled(),
                     config.getBypassRules());
             String status = lastStatus;
@@ -966,7 +987,11 @@ final class TailnetController implements TailnetGateway {
     }
 
     private void clearProxy() {
+        // All proxy paths run on the main looper; the volatile counter plus this
+        // increment is enough to invalidate a late set callback after clear.
+        proxyApplyGen++;
         proxyApplied = false;
+        lastProxyFingerprint = "";
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
             TailnetProxyState.clear(context);
             return;
