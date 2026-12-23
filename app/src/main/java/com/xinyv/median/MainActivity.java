@@ -230,9 +230,30 @@ public final class MainActivity extends Activity implements Runnable {
     private String homeToken;
     private String adPickToken;
     private String qrToken;
+    private static final long TAILNET_POLL_INTERVAL_MS = 1000L;
+    private static final int TAILNET_POLL_MAX_TICKS = 60;
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
-    private int tailnetStatusPollLeft;
-    private int tailnetStatusPollGen;
+    private int tailnetPollTicksLeft;
+    private String tailnetRenderedKey = "";
+    private final Runnable tailnetPoll = new Runnable() {
+        @Override public void run() {
+            if (activityDestroyed || tailnet == null || tailnetPollTicksLeft <= 0
+                    || !tailnetSheetIsShowing()) {
+                tailnetPollTicksLeft = 0;
+                return;
+            }
+            tailnetPollTicksLeft--;
+            // Rebuild only on an actual state change: a per-second rebuild
+            // dismisses and re-creates the sheet, which visibly flickers and
+            // swallows row taps. Quiet rebuilds skip the entrance animation.
+            if (!tailnetUiKey().equals(tailnetRenderedKey)) showTailnetSettings(true);
+            if (tailnet.isStarting() && tailnetPollTicksLeft > 0) {
+                uiHandler.postDelayed(this, TAILNET_POLL_INTERVAL_MS);
+            } else {
+                tailnetPollTicksLeft = 0;
+            }
+        }
+    };
     private ExecutorService startupExecutor;
     private StartupDataLoader startupDataLoader;
     private ExecutorService webViewStartupExecutor;
@@ -280,6 +301,7 @@ public final class MainActivity extends Activity implements Runnable {
     private View customView;
     private View activeOverlay;
     private View activeOverlayPanel;
+    private String activeOverlayTitle;
     private boolean activeOverlaySheet;
     private boolean overlayDismissInProgress;
     private Runnable activeOverlayBackAction;
@@ -1690,6 +1712,14 @@ public final class MainActivity extends Activity implements Runnable {
     private void showActionSheet(String title, String subtitle, String[] items, int[] icons,
                                  int[] rowKinds, String[] sectionHeaders, final Runnable backAction,
                                  final Runnable dismissAction, final SheetHandler handler) {
+        showActionSheet(title, subtitle, items, icons, rowKinds, sectionHeaders, backAction,
+                dismissAction, handler, true);
+    }
+
+    private void showActionSheet(String title, String subtitle, String[] items, int[] icons,
+                                 int[] rowKinds, String[] sectionHeaders, final Runnable backAction,
+                                 final Runnable dismissAction, final SheetHandler handler,
+                                 boolean animate) {
         dismissOverlayForNavigation();
         final int sheetSurface = nightMode ? DARK_SHEET : WHITE;
         final int sheetText = nightMode ? DARK_TEXT : TEXT;
@@ -1905,6 +1935,7 @@ public final class MainActivity extends Activity implements Runnable {
         rootFrame.addView(overlay, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         activeOverlay = overlay;
         activeOverlayPanel = panel;
+        activeOverlayTitle = title;
         activeOverlaySheet = true;
         activeOverlayBackAction = backAction;
         activeOverlayDismissAction = dismissAction;
@@ -1912,7 +1943,14 @@ public final class MainActivity extends Activity implements Runnable {
         // Repaint the fully-built hierarchy so no platform drawable from a previous theme
         // survives a live night-mode switch.
         themeSheetTree(panel);
-        Motion.showSheet(overlay, panel, reduceMotion());
+        if (animate) {
+            Motion.showSheet(overlay, panel, reduceMotion());
+        } else {
+            // In-place refresh of a sheet that is already on screen: skip the
+            // entrance animation so the content swap is not perceived as flicker.
+            overlay.setAlpha(1f);
+            panel.setTranslationY(0f);
+        }
         close.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { dismissOverlay(); }
         });
@@ -1926,6 +1964,7 @@ public final class MainActivity extends Activity implements Runnable {
         final Runnable dismissAction = activeOverlayDismissAction;
         activeOverlay = null;
         activeOverlayPanel = null;
+        activeOverlayTitle = null;
         activeOverlayBackAction = null;
         activeOverlayDismissAction = null;
         activeOverlaySheet = false;
@@ -1945,6 +1984,7 @@ public final class MainActivity extends Activity implements Runnable {
         View panel = activeOverlayPanel;
         activeOverlay = null;
         activeOverlayPanel = null;
+        activeOverlayTitle = null;
         activeOverlayBackAction = null;
         activeOverlayDismissAction = null;
         activeOverlaySheet = false;
@@ -5227,6 +5267,7 @@ public final class MainActivity extends Activity implements Runnable {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         activeOverlay = overlay;
         activeOverlayPanel = panel;
+        activeOverlayTitle = null;
         activeOverlaySheet = true;
         activeOverlayBackAction = backAction;
         activeOverlayDismissAction = null;
@@ -5928,6 +5969,7 @@ public final class MainActivity extends Activity implements Runnable {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         activeOverlay = overlay;
         activeOverlayPanel = page;
+        activeOverlayTitle = null;
         activeOverlaySheet = false;
         activeOverlayBackAction = new Runnable() {
             @Override public void run() { showBrowserLibrary(); }
@@ -6787,40 +6829,43 @@ public final class MainActivity extends Activity implements Runnable {
     }
 
     private boolean tailnetSheetIsShowing() {
-        View panel = activeOverlayPanel;
-        if (panel == null || !activeOverlaySheet) return false;
-        View heading = panel.findViewWithTag(SHEET_TAG_PRIMARY);
-        return heading instanceof TextView && "Tailnet".equals(((TextView) heading).getText().toString());
+        return activeOverlayPanel != null && activeOverlaySheet
+                && "Tailnet".equals(activeOverlayTitle);
+    }
+
+    /** Everything the Tailnet sheet renders; a change means it must re-render. */
+    private String tailnetUiKey() {
+        TailnetSettings current = TailnetSettings.load(this);
+        String login = tailnet.loginUrl();
+        return (tailnet.isConnected() ? "c" : "-") + (tailnet.isStarting() ? "s" : "-")
+                + "|" + tailnet.statusText() + "|" + login
+                + "|" + (current.acceptRoutes ? "a" : "-")
+                + "|" + (current.exitNode.length() > 0 ? "e" : "-");
     }
 
     /**
-     * The connect result arrives seconds after the tap; re-render the sheet
-     * while the gateway is still starting so the user sees "已连接" without
-     * having to leave and reopen the settings panel.
+     * The connect result arrives seconds after the tap; keep the sheet current
+     * while the gateway is starting so the user sees "已连接" without having
+     * to leave and reopen the settings panel.
      */
-    private void pollTailnetConnectStatus(final int remaining) {
-        final int generation = ++tailnetStatusPollGen;
-        tailnetStatusPollLeft = remaining;
-        uiHandler.postDelayed(new Runnable() {
-            @Override public void run() {
-                if (activityDestroyed || tailnet == null || generation != tailnetStatusPollGen
-                        || --tailnetStatusPollLeft <= 0 || !tailnetSheetIsShowing()) return;
-                boolean starting = tailnet.isStarting();
-                // The final poll (isStarting false) still re-renders once so the
-                // connected/error result replaces the "连接中…" row.
-                showTailnetSettings();
-                if (starting) pollTailnetConnectStatus(tailnetStatusPollLeft);
-            }
-        }, 1000L);
+    private void startTailnetPoll() {
+        uiHandler.removeCallbacks(tailnetPoll);
+        tailnetPollTicksLeft = TAILNET_POLL_MAX_TICKS;
+        uiHandler.postDelayed(tailnetPoll, TAILNET_POLL_INTERVAL_MS);
     }
 
     private void showTailnetSettings() {
+        showTailnetSettings(false);
+    }
+
+    private void showTailnetSettings(boolean quiet) {
         if (tailnet == null || !tailnet.isAvailable()) {
             toast("当前构建未包含 Tailnet 支持");
             return;
         }
         final TailnetSettings settings = TailnetSettings.load(this);
         final String login = tailnet.loginUrl();
+        tailnetRenderedKey = tailnetUiKey();
         String[] items = new String[] {
                 tailnet.isConnected() ? "断开 Tailnet" : "连接 Tailnet",
                 "连接配置\nHostname、Control URL、PreAuthKey",
@@ -6841,7 +6886,7 @@ public final class MainActivity extends Activity implements Runnable {
         showActionSheet("Tailnet", tailnet.statusText(), items, icons, kinds, null,
                 new Runnable() {
                     @Override public void run() { showBrowserSettings(); }
-                }, new SheetHandler() {
+                }, null, new SheetHandler() {
                     @Override public void onItem(int which) {
                         if (which == 0) {
                             if (tailnet.isConnected()) {
@@ -6852,9 +6897,8 @@ public final class MainActivity extends Activity implements Runnable {
                                 toast("正在连接 Tailnet");
                             }
                             // Row taps dismiss the sheet before onItem runs;
-                            // reopen it so the poll has a live panel to refresh.
+                            // reopen it (which also re-arms the status poll).
                             showTailnetSettings();
-                            pollTailnetConnectStatus(20);
                         } else if (which == 1) {
                             showTailnetConfigDialog();
                         } else if (which == 2) {
@@ -6868,7 +6912,8 @@ public final class MainActivity extends Activity implements Runnable {
                             toast(tailnet.statusText());
                         }
                     }
-                });
+                }, !quiet);
+        if (!quiet && tailnet.isStarting()) startTailnetPoll();
     }
 
     private void showTailnetConfigDialog() {
@@ -8904,6 +8949,7 @@ public final class MainActivity extends Activity implements Runnable {
         rootFrame.addView(overlay, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         activeOverlay = overlay;
         activeOverlayPanel = page;
+        activeOverlayTitle = null;
         activeOverlaySheet = false;
         activeOverlayBackAction = null;
         activeOverlayDismissAction = null;

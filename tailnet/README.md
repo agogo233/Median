@@ -82,7 +82,7 @@ adb install -r median-tailnet-debug.apk
 - UDP 双栈：UDP 句柄按节点自身地址族各绑一个 socket（`udp4`/`udp6`；tsnet 的 `udp` 会按绑定地址转成单一族），`SendTo` 按解析出的目标地址族选 socket，v6-only 目标不再必然失败；数据面重建同样按族重绑。
 - 代理错误可诊断：普通 HTTP 转发在上游写失败/读响应失败（含 upgrade 路径）时向客户端回写 502，不再只给裸 EOF。
 - 解析延迟：`resolveForProxy` 并发查询 A/AAAA（A 优先），v6-only 名称不再串行加倍等待。
-- 代理覆盖幂等：`applyProxy` 用配置指纹去重，DNS/路由轮询未变或新建 WebView 时不再重复 `setProxyOverride`（Chromium 每次重设都会重建网络栈并打断在途请求 → 内网页面加载中被斩白屏）；90s 快照仍按周期刷新，不误伤私有窗口。
+- 代理覆盖幂等：`applyProxy` 与私有进程的 `TailnetProxyState.apply` 都用配置指纹去重，DNS/路由轮询未变、10s 私有窗口守护或新建 WebView 时不再重复 `setProxyOverride`（Chromium 每次重设都会重建网络栈并打断在途请求 → 内网页面加载中被斩白屏）；90s 快照仍按周期刷新，不误伤私有窗口。
 - 空路由回退：合法但为空的路由快照（`[]`）也触发全量代理回退，反向 bypass 下共享子网目标不再因空 include 集直连。
-- 连接反馈：Tailnet 设置面板在连接期间每秒重绘（最多 20s），连接完成即显示"已连接 · 代理端口 N"，无需退出重进。
+- 连接反馈：Tailnet 设置面板在连接期间按状态变化静默刷新（最多 60s），连接完成即显示"已连接 · 代理端口 N"，无需退出重进；状态未变时不重建面板、不闪烁。
 

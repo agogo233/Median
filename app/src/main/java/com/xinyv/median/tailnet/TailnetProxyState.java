@@ -44,6 +44,8 @@ public final class TailnetProxyState {
     /** A pending marker refreshed within this window keeps a healthy private
      *  window waiting for the rebuilt proxy; older than this it fails closed. */
     private static final long PENDING_WAIT_MS = 60_000L;
+    /** Identity of the override this process last handed to Chromium; empty when cleared. */
+    private static volatile String lastAppliedFingerprint = "";
     private static final Executor MAIN = new Executor() {
         private final Handler handler = new Handler(Looper.getMainLooper());
         @Override public void execute(Runnable command) { handler.post(command); }
@@ -91,12 +93,22 @@ public final class TailnetProxyState {
                 && isLoopbackHost(state.host);
     }
 
-    /** Applies the snapshot in this process. Returns false when no proxy was applied. */
+    /**
+     * Applies the snapshot in this process. Returns false when the snapshot
+     * cannot be used; an already-applied identical config also returns true.
+     * Must be called from the main thread.
+     */
     public static boolean apply(Context context) {
         State state = load(context);
         if (state == null || state.pending || state.expired || state.port <= 0
                 || !isLoopbackHost(state.host)) return false;
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) return false;
+        // Chromium rebuilds its network stack on every override and aborts
+        // in-flight loads; the guard tick re-reads the same snapshot every 10s,
+        // so an identical config must never be re-sent.
+        String fingerprint = state.reverse + "|" + state.host + ":" + state.port
+                + "|" + String.join("\n", state.bypass);
+        if (fingerprint.equals(lastAppliedFingerprint)) return true;
         try {
             ProxyConfig.Builder builder = new ProxyConfig.Builder();
             builder.addProxyRule("http://" + state.host + ":" + state.port,
@@ -106,6 +118,7 @@ public final class TailnetProxyState {
             ProxyController.getInstance().setProxyOverride(builder.build(), MAIN, new Runnable() {
                 @Override public void run() {}
             });
+            lastAppliedFingerprint = fingerprint;
             return true;
         } catch (RuntimeException | LinkageError error) {
             return false;
@@ -113,6 +126,7 @@ public final class TailnetProxyState {
     }
 
     public static void clearOverride() {
+        lastAppliedFingerprint = "";
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) return;
         try {
             ProxyController.getInstance().clearProxyOverride(MAIN, new Runnable() {
