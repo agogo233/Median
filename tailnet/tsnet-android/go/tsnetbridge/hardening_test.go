@@ -428,6 +428,17 @@ func TestHTTPProxyOriginPolicy(t *testing.T) {
 	}{
 		{"internal origin", "Origin: http://100.64.0.1\r\n", http.StatusOK},
 		{"browser navigation", "Sec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\n", http.StatusOK},
+		// Some WebView builds only tag the destination document; that alone
+		// is the navigation proof (a subresource fetch never claims it).
+		{"navigation dest only", "Sec-Fetch-Dest: document\r\n", http.StatusOK},
+		// Same-origin subresources cover Referrer-Policy: no-referrer pages
+		// whose Referer is empty.
+		{"same-origin subresource", "Sec-Fetch-Site: same-origin\r\n", http.StatusOK},
+		// "same-site" alone is not trusted: a public sibling subdomain could
+		// share the registrable site with a split-DNS internal name.
+		{"same-site subresource", "Sec-Fetch-Site: same-site\r\n", http.StatusForbidden},
+		// A public page embedding an internal target stays rejected.
+		{"cross-site subresource", "Sec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: no-cors\r\n", http.StatusForbidden},
 		{"no origin at all", "", http.StatusForbidden},
 		{"public referer", "Referer: http://public.example/page\r\n", http.StatusForbidden},
 		{"wrong token", "X-Median-Tailnet-Internal: guessed\r\n", http.StatusForbidden},

@@ -285,7 +285,7 @@ public final class MainActivity extends Activity implements Runnable {
             // dismisses and re-creates the sheet, which visibly flickers and
             // swallows row taps. Quiet rebuilds skip the entrance animation.
             if (!tailnetUiKey().equals(tailnetRenderedKey)) showTailnetSettings(true);
-            if (tailnet.isStarting() && tailnetPollTicksLeft > 0) {
+            if (tailnetSheetIsShowing() && tailnetPollTicksLeft > 0) {
                 uiHandler.postDelayed(this, TAILNET_POLL_INTERVAL_MS);
             } else {
                 tailnetPollTicksLeft = 0;
@@ -3066,6 +3066,29 @@ public final class MainActivity extends Activity implements Runnable {
                         showErrorPage(view, failed, code, detail == null ? "" : detail.toString(), false);
                     }
                 });
+            }
+
+            @Override
+            public void onReceivedHttpError(WebView view, WebResourceRequest request,
+                                            WebResourceResponse errorResponse) {
+                super.onReceivedHttpError(view, request, errorResponse);
+                if (view != webView || activityDestroyed || request == null || request.getUrl() == null) return;
+                // Only failures of tailnet-internal destinations are ours to
+                // point at the diagnostics: public sites (exit-node/all-traffic
+                // mode included) report their own statuses.
+                if (tailnet == null || !tailnet.isConnected()) return;
+                String host = request.getUrl().getHost();
+                if (host == null || host.length() == 0) return;
+                // Private LAN targets are included even when the cached route
+                // list is still empty (all-traffic fallback) — that is exactly
+                // the case where the proxy rejects the target with 502. Use the
+                // literal-only classifier: WebViewClient runs on the UI thread
+                // and must never trigger a DNS lookup, and a DNS failure must
+                // not turn a public site into a false "local" match.
+                if (!tailnet.isTailnetInternalHost(host) && !NetworkSecurity.isObviouslyLocalHost(host)) return;
+                int code = errorResponse == null ? 0 : errorResponse.getStatusCode();
+                if (!request.isForMainFrame() || (code != 403 && code != 502)) return;
+                toast("HTTP " + code + " · 可查看 Tailnet 设置 → 代理诊断了解原因");
             }
 
             @Override
@@ -9223,7 +9246,10 @@ public final class MainActivity extends Activity implements Runnable {
         return (tailnet.isConnected() ? "c" : "-") + (tailnet.isStarting() ? "s" : "-")
                 + "|" + tailnet.statusText() + "|" + login
                 + "|" + (current.acceptRoutes ? "a" : "-")
-                + "|" + (current.exitNode.length() > 0 ? "e" : "-");
+                + "|" + (current.exitNode.length() > 0 ? "e" : "-")
+                // The diagnostics row shows the live proxy mode (route count
+                // included), so a reverse-bypass/full-proxy flip must repaint.
+                + "|" + tailnet.proxyModeSummary();
     }
 
     /**
@@ -9256,15 +9282,16 @@ public final class MainActivity extends Activity implements Runnable {
                 "Exit node\n" + (settings.exitNode.length() == 0 ? "未启用" : "已选择"),
                 login.length() > 0
                         ? "打开审批链接\n" + UiText.ellipsize(login, 52)
-                        : "连接状态\n" + UiText.ellipsize(tailnet.statusText(), 64)
+                        : "连接状态\n" + UiText.ellipsize(tailnet.statusText(), 64),
+                "代理诊断\n" + tailnet.proxyModeSummary()
         };
         int[] icons = new int[] {
                 BrowserIconView.SHIELD, BrowserIconView.KEY, BrowserIconView.HOME,
-                BrowserIconView.SEARCH, BrowserIconView.INFO
+                BrowserIconView.SEARCH, BrowserIconView.INFO, BrowserIconView.STORAGE
         };
         int[] kinds = new int[] {
                 SHEET_ROW_ACTION, SHEET_ROW_NAVIGATE, SHEET_ROW_ACTION,
-                SHEET_ROW_NAVIGATE, SHEET_ROW_ACTION
+                SHEET_ROW_NAVIGATE, SHEET_ROW_ACTION, SHEET_ROW_NAVIGATE
         };
         showActionSheet("Tailnet", tailnet.statusText(), items, icons, kinds, null,
                 new Runnable() {
@@ -9289,6 +9316,8 @@ public final class MainActivity extends Activity implements Runnable {
                             showTailnetSettings();
                         } else if (which == 3) {
                             showExitNodePicker();
+                        } else if (which == 5) {
+                            showTailnetProxyDiagnostics();
                         } else if (login.length() > 0) {
                             loadInput(login);
                         } else {
@@ -9296,7 +9325,29 @@ public final class MainActivity extends Activity implements Runnable {
                         }
                     }
                 }, !quiet);
-        if (!quiet && tailnet.isStarting()) startTailnetPoll();
+        if (!quiet) startTailnetPoll();
+    }
+
+    /** Proxy diagnostics for the Tailnet sheet: mode line + recent bridge log. */
+    private void showTailnetProxyDiagnostics() {
+        String logs = tailnet.recentProxyLogs();
+        String message = tailnet.proxyModeSummary()
+                + (logs.length() == 0 ? "\n\n暂无代理日志" : "\n\n" + logs);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Tailnet 代理诊断")
+                .setMessage(message)
+                .setPositiveButton(getString(R.string.chrome_action_close),
+                        new DialogInterface.OnClickListener() {
+                            @Override public void onClick(DialogInterface dialog, int which) {
+                                if (!activityDestroyed) showTailnetSettings();
+                            }
+                        })
+                .setOnCancelListener(new DialogInterface.OnCancelListener() {
+                    @Override public void onCancel(DialogInterface dialog) {
+                        if (!activityDestroyed) showTailnetSettings();
+                    }
+                }).create();
+        secureDialog(dialog);
+        dialog.show();
     }
 
     private void showTailnetConfigDialog() {

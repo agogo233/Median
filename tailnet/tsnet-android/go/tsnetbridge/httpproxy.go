@@ -277,8 +277,11 @@ func proxyOriginHost(raw string) string {
 // authorizeProxyHTTP gates absolute-form requests by their page origin so a
 // public page cannot borrow the proxy to reach tailnet-only services. The
 // app's per-session token covers app-originated requests with no page origin;
-// browser-controlled fetch metadata covers address-bar navigation. CONNECT is
-// handled separately and has no page-origin information.
+// browser-controlled fetch metadata covers address-bar navigation and
+// same-origin subresources (a page that hides its Referer still carries
+// Sec-Fetch-Site: same-origin). "same-site" is NOT trusted on its own: a
+// split-DNS internal name can share a registrable site with a public sibling
+// subdomain. CONNECT is handled separately and has no page-origin information.
 func (n *Node) authorizeProxyHTTP(req *http.Request) bool {
 	if n == nil {
 		return false
@@ -290,8 +293,17 @@ func (n *Node) authorizeProxyHTTP(req *http.Request) bool {
 		[]byte(req.Header.Get(proxyOriginTokenHeader)), []byte(token)) == 1 {
 		return true
 	}
-	if strings.EqualFold(req.Header.Get("Sec-Fetch-Mode"), "navigate") &&
-		strings.EqualFold(req.Header.Get("Sec-Fetch-Dest"), "document") {
+	// Top-level navigation: the browser tags the destination document. Some
+	// WebView builds only send Sec-Fetch-Dest (not Mode), so the dest alone
+	// is the navigation proof; a subresource fetch never claims document.
+	if strings.EqualFold(req.Header.Get("Sec-Fetch-Dest"), "document") {
+		return true
+	}
+	// Same-origin subresources from a page already inside the tailnet:
+	// covers Referrer-Policy: no-referrer pages whose Referer is empty.
+	// Cross-site and cross-origin subresources still fall through to the
+	// origin check.
+	if strings.EqualFold(strings.TrimSpace(req.Header.Get("Sec-Fetch-Site")), "same-origin") {
 		return true
 	}
 	for _, key := range []string{"Origin", "Referer"} {
@@ -300,6 +312,13 @@ func (n *Node) authorizeProxyHTTP(req *http.Request) bool {
 			return true
 		}
 	}
+	target := req.Host
+	if target == "" && req.URL != nil {
+		target = req.URL.Host
+	}
+	n.logf("http proxy: 403 %s %q: origin gate rejected (dest=%q site=%q mode=%q hasOrigin=%t hasReferer=%t)",
+		req.Method, target, req.Header.Get("Sec-Fetch-Dest"), req.Header.Get("Sec-Fetch-Site"),
+		req.Header.Get("Sec-Fetch-Mode"), req.Header.Get("Origin") != "", req.Header.Get("Referer") != "")
 	return false
 }
 

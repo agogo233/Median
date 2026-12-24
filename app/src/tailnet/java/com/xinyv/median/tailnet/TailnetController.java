@@ -18,6 +18,7 @@ import androidx.webkit.WebViewFeature;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.util.ArrayDeque;
 import java.util.Iterator;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
@@ -46,6 +47,12 @@ final class TailnetController implements TailnetGateway {
     private static final long PROXY_HEALTH_MS = 5_000L;
     private static final long RECOVERY_GRACE_MS = 90_000L;
     private static final long RECOVERY_RETRY_MS = 1_000L;
+    /** Route retry cadence after connect while the route list is still empty. */
+    private static final long[] ROUTE_BURST_DELAYS_MS = {1_000L, 2_000L, 5_000L, 10_000L};
+    /** Bounded ring of sanitized bridge log lines surfaced in diagnostics. */
+    private static final int PROXY_LOG_LIMIT = 200;
+    /** How many recent lines the diagnostics dialog shows from the ring. */
+    private static final int PROXY_LOG_DISPLAY = 10;
     private final Context context;
     private final TailnetNetworkBridge networkBridge;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -87,6 +94,10 @@ final class TailnetController implements TailnetGateway {
     private volatile String lastStatus = "";
     /** Guarded by lock: set when start() arrives during teardown. */
     private boolean pendingStart;
+    /** Ring buffer of recent bridge log lines (guarded by itself). */
+    private final ArrayDeque<String> proxyLog = new ArrayDeque<String>();
+    /** Index into ROUTE_BURST_DELAYS_MS while the post-connect burst is armed. */
+    private volatile int routeBurstIndex = -1;
 
     private final StatusCallback statusCallback = new StatusCallback() {
         @Override public void onStatus(String state) {
@@ -153,9 +164,61 @@ final class TailnetController implements TailnetGateway {
     };
     private final LogCallback logCallback = new LogCallback() {
         @Override public void onLog(String line) {
-            // Auth keys are redacted by the Go bridge, but never surface bridge logs in UI.
+            // Auth keys are redacted by the Go bridge; keep a bounded ring for
+            // the settings-sheet diagnostics instead of surfacing raw logs.
+            if (line == null) return;
+            String trimmed = line.trim();
+            if (trimmed.length() == 0) return;
+            synchronized (proxyLog) {
+                if (proxyLog.size() >= PROXY_LOG_LIMIT) proxyLog.removeFirst();
+                proxyLog.addLast(trimmed);
+            }
         }
     };
+    /**
+     * Post-connect route burst: the first ListRoutes can race RouteAll
+     * application, and an empty reverse-bypass set sends tailnet targets
+     * direct. Retry at 1/2/5/10s until the list is non-empty or the budget
+     * is spent; the 30s foreground chain takes over afterwards.
+     */
+    private final Runnable routeBurst = new Runnable() {
+        @Override public void run() {
+            int index;
+            synchronized (lock) {
+                index = routeBurstIndex;
+                if (!connected || index < 0 || index >= ROUTE_BURST_DELAYS_MS.length) {
+                    routeBurstIndex = -1;
+                    return;
+                }
+                routeBurstIndex = index + 1;
+            }
+            String snapshot = routesJson;
+            if (snapshot != null && !TailnetProxyRules.routesEmpty(snapshot)) {
+                synchronized (lock) { routeBurstIndex = -1; }
+                return;
+            }
+            worker.execute(new Runnable() {
+                @Override public void run() { refreshNetworkConfig(); }
+            });
+            int next = index + 1;
+            if (next < ROUTE_BURST_DELAYS_MS.length) {
+                long delay = ROUTE_BURST_DELAYS_MS[next] - ROUTE_BURST_DELAYS_MS[index];
+                if (delay <= 0L) delay = 1_000L;
+                synchronized (lock) {
+                    // stop()/failStart() reset the index from other threads; only
+                    // re-arm if this burst is still the current one.
+                    if (connected && !stopRequested && routeBurstIndex == next) {
+                        main.postDelayed(this, delay);
+                    } else {
+                        routeBurstIndex = -1;
+                    }
+                }
+            } else {
+                synchronized (lock) { routeBurstIndex = -1; }
+            }
+        }
+    };
+
     private final Runnable networkRefresh = new Runnable() {
         @Override public void run() {
             if (!connected) return;
@@ -276,6 +339,51 @@ final class TailnetController implements TailnetGateway {
         return error.length() == 0 ? stateText : stateText + " · " + error;
     }
 
+    /**
+     * One-line proxy mode for the settings-sheet diagnostics row, mirroring
+     * the allTraffic decision in applyProxy so it can never disagree with
+     * the override Chromium is actually running.
+     */
+    @Override public String proxyModeSummary() {
+        if (!connected) return "未连接";
+        synchronized (lock) {
+            TailnetSettings current = settings;
+            if (current.exitNode.length() > 0) return "全量代理 · Exit node";
+            if (!dnsReady || !routesReady) return "全量代理 · DNS/路由快照不可用";
+            String routes = routesJson == null ? "[]" : routesJson;
+            if (TailnetProxyRules.routesEmpty(routes)) return "全量代理 · 共享路由为空";
+            if (TailnetProxyRules.routesContainDefault(routes)) return "全量代理 · 默认路由";
+            // Mirror applyProxy's parse gate: a malformed snapshot falls back to
+            // all-traffic there, so the summary must not claim reverse bypass.
+            ProxyConfig.Builder probe = new ProxyConfig.Builder();
+            if (!TailnetProxyRules.addTailnetBypassRules(probe, dnsJson)) {
+                return "全量代理 · DNS 快照不可解析";
+            }
+            if (!TailnetProxyRules.addSubnetRoutes(probe, routes)) {
+                return "全量代理 · 路由快照不可解析";
+            }
+            if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE_REVERSE_BYPASS)) {
+                return "全量代理 · WebView 不支持反向 bypass";
+            }
+            return "仅代理内网目标 · " + TailnetProxyRules.routeCount(routes) + " 条路由";
+        }
+    }
+
+    /** The most recent bridge log lines (oldest first), for diagnostics. */
+    @Override public String recentProxyLogs() {
+        StringBuilder out = new StringBuilder();
+        synchronized (proxyLog) {
+            int skip = Math.max(0, proxyLog.size() - PROXY_LOG_DISPLAY);
+            int index = 0;
+            for (String line : proxyLog) {
+                if (index++ < skip) continue;
+                if (out.length() > 0) out.append('\n');
+                out.append(line);
+            }
+        }
+        return out.toString();
+    }
+
     @Override public String loginUrl() {
         if (!starting && !connected) return "";
         try {
@@ -334,6 +442,8 @@ final class TailnetController implements TailnetGateway {
             recovering = false;
             recoveryDeadline = 0L;
             main.removeCallbacks(proxyRetry);
+            main.removeCallbacks(routeBurst);
+            routeBurstIndex = -1;
             lastError = "";
             stateText = "连接中…";
             snapshot = settings;
@@ -439,6 +549,17 @@ final class TailnetController implements TailnetGateway {
                         }
                         main.postDelayed(proxyHealth, PROXY_HEALTH_MS);
                     }
+                    main.removeCallbacks(routeBurst);
+                    synchronized (lock) {
+                        // stop() may run concurrently; never arm the burst on a
+                        // session that is already tearing down.
+                        if (connected && !stopRequested) {
+                            routeBurstIndex = 0;
+                            main.postDelayed(routeBurst, ROUTE_BURST_DELAYS_MS[0]);
+                        } else {
+                            routeBurstIndex = -1;
+                        }
+                    }
                 }
             });
         } catch (Exception error) {
@@ -463,6 +584,8 @@ final class TailnetController implements TailnetGateway {
             recovering = false;
             recoveryDeadline = 0L;
             main.removeCallbacks(proxyRetry);
+            main.removeCallbacks(routeBurst);
+            routeBurstIndex = -1;
             proxyHost = "";
             proxyPort = 0;
             dnsJson = "";
@@ -508,6 +631,10 @@ final class TailnetController implements TailnetGateway {
         main.removeCallbacks(backgroundRefresh);
         main.removeCallbacks(proxyHealth);
         main.removeCallbacks(proxyRetry);
+        main.removeCallbacks(routeBurst);
+        synchronized (lock) {
+            routeBurstIndex = -1;
+        }
         main.post(new Runnable() {
             @Override public void run() { clearProxy(); }
         });

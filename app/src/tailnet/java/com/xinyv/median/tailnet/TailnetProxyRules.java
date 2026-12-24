@@ -92,6 +92,26 @@ final class TailnetProxyRules {
     }
 
     /**
+     * Number of usable shared subnet CIDRs in the routes JSON (non-default,
+     * actually parseable). Purely informational for the diagnostics row;
+     * unparseable input reports 0.
+     */
+    static int routeCount(String json) {
+        if (json == null || json.length() == 0) return 0;
+        try {
+            JSONArray routes = new JSONArray(json);
+            int count = 0;
+            for (int i = 0; i < routes.length(); i++) {
+                String route = routes.optString(i, "").trim();
+                if (route.length() > 0 && route.indexOf('/') > 0 && !isDefaultRoute(route)) count++;
+            }
+            return count;
+        } catch (Exception ignored) {
+            return 0;
+        }
+    }
+
+    /**
      * Stable identity of a WebView proxy override. Chromium rebuilds its
      * network stack on every setProxyOverride, aborting in-flight requests,
      * so an identical config must never be sent twice. Rule order matters

@@ -53,4 +53,13 @@ public interface TailnetGateway {
 
     /** App-lifecycle hook: restore normal background maintenance cadence. */
     void onForeground();
+
+    /**
+     * One-line proxy mode summary for diagnostics ("全量代理 · …" /
+     * "仅代理内网目标 · N 条路由" / "未连接"). Mirrors the override Chromium runs.
+     */
+    String proxyModeSummary();
+
+    /** The most recent sanitized bridge log lines (up to 10, oldest first), or empty. */
+    String recentProxyLogs();
 }

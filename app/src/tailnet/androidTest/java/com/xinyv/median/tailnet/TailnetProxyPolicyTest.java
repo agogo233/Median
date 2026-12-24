@@ -75,6 +75,74 @@ public final class TailnetProxyPolicyTest {
         assertFalse(TailnetProxyRules.routesContainDefault("[\"0.0.0.0/1\"]"));
     }
 
+    @Test public void routeCountIgnoresDefaultAndMalformedEntries() {
+        assertEquals("usable subnet routes are counted",
+                2, TailnetProxyRules.routeCount("[\"192.168.50.0/24\",\"10.0.0.0/8\",\"0.0.0.0/0\"]"));
+        assertEquals("empty snapshot counts zero", 0, TailnetProxyRules.routeCount("[]"));
+        assertEquals("null counts zero", 0, TailnetProxyRules.routeCount(null));
+        assertEquals("malformed JSON counts zero", 0, TailnetProxyRules.routeCount("[\"not-json"));
+    }
+
+    @Test public void proxyModeSummaryMirrorsApplyProxyDecision() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        TailnetController controller = new TailnetController(context);
+        assertEquals("not connected reports so", "未连接", controller.proxyModeSummary());
+
+        set(controller, "connected", true);
+        set(controller, "dnsReady", true);
+        set(controller, "routesReady", true);
+        set(controller, "dnsJson", "{\"magicDnsSuffix\":\"tailnet.example\"}");
+        set(controller, "routesJson", "[\"192.168.50.0/24\"]");
+        String reverse = controller.proxyModeSummary();
+        if (androidx.webkit.WebViewFeature.isFeatureSupported(
+                androidx.webkit.WebViewFeature.PROXY_OVERRIDE_REVERSE_BYPASS)) {
+            assertTrue("healthy snapshot reports reverse-bypass mode with route count: " + reverse,
+                    reverse.startsWith("仅代理内网目标 · 1 条路由"));
+        } else {
+            assertEquals("without reverse bypass the proxy is all-traffic",
+                    "全量代理 · WebView 不支持反向 bypass", reverse);
+        }
+
+        set(controller, "routesJson", "[]");
+        assertTrue("empty snapshot reports all-traffic fallback: " + controller.proxyModeSummary(),
+                controller.proxyModeSummary().startsWith("全量代理 · 共享路由为空"));
+
+        set(controller, "dnsReady", false);
+        assertTrue("missing dns snapshot reports all-traffic fallback: " + controller.proxyModeSummary(),
+                controller.proxyModeSummary().startsWith("全量代理 · DNS/路由快照不可用"));
+
+        set(controller, "dnsReady", true);
+        set(controller, "dnsJson", "{bad");
+        assertTrue("malformed dns snapshot reports all-traffic fallback: " + controller.proxyModeSummary(),
+                controller.proxyModeSummary().startsWith("全量代理 · DNS 快照不可解析"));
+
+        set(controller, "dnsJson", "{\"magicDnsSuffix\":\"tailnet.example\"}");
+        set(controller, "routesJson", "[bad");
+        assertTrue("malformed routes snapshot reports all-traffic fallback: " + controller.proxyModeSummary(),
+                controller.proxyModeSummary().startsWith("全量代理 · 路由快照不可解析"));
+    }
+
+    @Test public void recentProxyLogsKeepBoundedTail() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        TailnetController controller = new TailnetController(context);
+        Field callbackField = TailnetController.class.getDeclaredField("logCallback");
+        callbackField.setAccessible(true);
+        tsnetbridge.LogCallback callback = (tsnetbridge.LogCallback) callbackField.get(controller);
+        callback.onLog("first");
+        callback.onLog("");
+        callback.onLog(null);
+        callback.onLog("second");
+        callback.onLog("third");
+        assertEquals("empty and null lines are dropped, order preserved",
+                "first\nsecond\nthird", controller.recentProxyLogs());
+        for (int i = 1; i <= 205; i++) callback.onLog("line-" + i);
+        String logs = controller.recentProxyLogs();
+        String[] lines = logs.split("\n");
+        assertEquals("only the latest display window survives", 10, lines.length);
+        assertEquals("line-196", lines[0]);
+        assertEquals("line-205", lines[9]);
+    }
+
     private static void set(Object target, String name, Object value) throws Exception {
         Field field = target.getClass().getDeclaredField(name);
         field.setAccessible(true);
