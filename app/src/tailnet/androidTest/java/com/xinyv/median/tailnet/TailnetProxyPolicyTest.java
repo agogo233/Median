@@ -113,6 +113,7 @@ public final class TailnetProxyPolicyTest {
                 controller.proxyModeSummary().startsWith("全量代理 · DNS/路由快照不可用"));
 
         set(controller, "dnsReady", true);
+        set(controller, "routesJson", "[\"192.168.50.0/24\"]");
         set(controller, "dnsJson", "{bad");
         assertTrue("malformed dns snapshot reports all-traffic fallback: " + controller.proxyModeSummary(),
                 controller.proxyModeSummary().startsWith("全量代理 · DNS 快照不可解析"));
