@@ -8,9 +8,10 @@ const out = fs.mkdtempSync(path.join(os.tmpdir(), 'median-bounded-reader-'));
 const args = process.argv.slice(2), option = (name, fallback) =>
   args.includes(name) ? args[args.indexOf(name) + 1] : fallback;
 const jdk = option('--jdk', process.env.JAVA_HOME || '');
-function run(name, arguments_) {
-  const executable = jdk ? path.join(jdk, 'bin', name + (process.platform === 'win32' ? '.exe' : '')) : name;
-  const result = cp.spawnSync(executable, arguments_,
+// 显式配置 JAVA_HOME（或 --jdk）时用它的 bin/，否则退回 PATH 上的 javac/java（G-10：不再写死 Windows 路径）。
+const executable = name => jdk ? path.join(jdk, 'bin', name + (process.platform === 'win32' ? '.exe' : '')) : name;
+function run(name, runArgs) {
+  const result = cp.spawnSync(executable(name), runArgs,
     { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 });
   if (result.status !== 0) throw result.error || new Error(result.stderr || result.stdout);
   process.stdout.write(result.stdout);

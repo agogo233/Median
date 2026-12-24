@@ -6,6 +6,7 @@ const args = process.argv.slice(2), option = (n, d) => args.includes(n) ? args[a
 const repo = path.resolve(__dirname, '../..'), src = path.join(repo, 'app/src/main/java/com/xinyv/median');
 const out = path.resolve(option('--out', path.join(repo, '_eval_tmp/request-interception')));
 const jdk = option('--jdk', process.env.JAVA_HOME || '');
+const executable = name => jdk ? path.join(jdk, 'bin', name + (process.platform === 'win32' ? '.exe' : '')) : name;
 fs.mkdirSync(out, { recursive: true });
 function extract(source, signature) {
   const begin = source.indexOf(signature); if (begin < 0) throw new Error('Missing ' + signature);
@@ -131,8 +132,7 @@ const test = `${imports} public final class RequestInterceptionSelfTest {
 }`.replace('public static void main(String[] args){', 'public static void main(String[] args) throws Exception {');
 fs.writeFileSync(path.join(out, 'RequestInterceptionSelfTest.java'), test);
 function run(command, argv) {
-  const executable = jdk ? path.join(jdk, 'bin', command + (process.platform === 'win32' ? '.exe' : '')) : command;
-  const r = cp.spawnSync(executable, argv, { encoding: 'utf8' });
+  const r = cp.spawnSync(executable(command), argv, { encoding: 'utf8' });
   if (r.error || r.status !== 0) throw new Error(r.error || r.stdout + r.stderr);
   process.stdout.write(r.stdout);
 }

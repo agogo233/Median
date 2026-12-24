@@ -7,12 +7,14 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
@@ -55,13 +57,16 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import com.xinyv.median.filedialog.FileChooserController;
+
 /**
  * Isolated-process private browser for Android 9+. Its WebView profile never shares the normal
  * cookie/database directory and is erased when the task closes.
  */
 public final class PrivateActivity extends Activity {
     public static final String EXTRA_TAILNET_ACTIVE = "tailnet_active";
-    private static final int FILE_CHOOSER_REQUEST = 501;
+    private static final String TAG = "PrivateActivity";
+
     private static final String HOME = "https://median-private.invalid/";
     private static final long INITIAL_NAVIGATION_ACK_MS = 450L;
     private static final long TAILNET_GUARD_MS = 10_000L;
@@ -102,9 +107,7 @@ public final class PrivateActivity extends Activity {
     private String pendingInput;
     private String pendingEngine = "google";
     private Object predictiveBackCallback;
-    private ValueCallback<Uri[]> fileChooserCallback;
-    private WebView fileChooserView;
-    private String fileChooserDocumentUrl = "";
+    private FileChooserController fileChooser;
     private boolean edgeNavigationEnabled;
     private boolean tailnetProxyApplied;
     private boolean tailnetExpected;
@@ -115,12 +118,13 @@ public final class PrivateActivity extends Activity {
         tailnetExpected = getIntent() != null &&
                 getIntent().getBooleanExtra(EXTRA_TAILNET_ACTIVE, false);
         if (!ensurePrivateDataDirectory()) {
-            Toast.makeText(this, "无法建立隔离的 WebView 数据目录，隐私窗口已关闭", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, getString(R.string.private_toast_isolated_dir_failed), Toast.LENGTH_LONG).show();
             finish();
             return;
         }
-        getWindow().setStatusBarColor(Color.rgb(30, 32, 36));
-        getWindow().setNavigationBarColor(Color.rgb(30, 32, 36));
+        // 系统栏底色与隐私窗口深色底一致（E-18）：引用 Theme 的 dark token，不再私养一套色值。
+        getWindow().setStatusBarColor(Theme.BACKGROUND_DARK);
+        getWindow().setNavigationBarColor(Theme.BACKGROUND_DARK);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         if (android.os.Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
         edgeNavigationEnabled = getSharedPreferences("median_browser_v2", MODE_PRIVATE)
@@ -195,7 +199,7 @@ public final class PrivateActivity extends Activity {
         WebView created = null;
         try {
             created = new WebView(this);
-            created.setBackgroundColor(Color.rgb(18, 20, 23));
+            created.setBackgroundColor(Theme.BACKGROUND_DARK);
             created.setFocusable(true);
             created.setFocusableInTouchMode(true);
             created.setClickable(true);
@@ -218,7 +222,7 @@ public final class PrivateActivity extends Activity {
         } catch (RuntimeException creationError) {
             webView = null;
             if (created != null) try { created.destroy(); } catch (RuntimeException ignored) {}
-            Toast.makeText(this, "网页引擎初始化失败，隐私窗口已关闭", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, getString(R.string.private_toast_engine_init_failed), Toast.LENGTH_LONG).show();
             finishAndRemoveTask();
         }
     }
@@ -371,24 +375,31 @@ public final class PrivateActivity extends Activity {
     }
 
     private void buildUi() {
+        // 隐私窗口固定为深色外观：它是一个隔离会话，深色是「这不是普通窗口」的视觉信号之一。
+        // 颜色统一引用 Theme 的 dark 侧取值，避免这里再养一套私有调色板（F-06/F-08/F-09）。
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.rgb(18, 20, 23));
+        root.setBackgroundColor(Theme.BACKGROUND_DARK);
 
         LinearLayout top = new LinearLayout(this);
         top.setGravity(Gravity.CENTER_VERTICAL);
         top.setPadding(dp(8), dp(7), dp(8), dp(7));
-        TextView mask = button("◉", "隐私浏览");
+        BrowserIconView mask = icon(BrowserIconView.SHIELD, getString(R.string.private_a11y_shield));
         address = new EditText(this);
         address.setSingleLine(true);
-        address.setHint("隐私搜索或输入网址");
-        address.setHintTextColor(Color.rgb(150, 155, 162));
-        address.setTextColor(Color.WHITE);
-        address.setTextSize(15f);
-        address.setBackgroundColor(Color.rgb(43, 46, 51));
+        address.setHint(getString(R.string.private_search_hint));
+        address.setHintTextColor(Theme.MUTED_DARK);
+        address.setTextColor(Theme.TEXT_DARK);
+        address.setTextSize(Theme.TEXT_ADDRESS_SP);
+        // 常驻强调色描边：浅色网页加载后正文盖住深色顶栏，描边+盾形徽标让隐私模式仍然可辨识。
+        GradientDrawable addressField = new GradientDrawable();
+        addressField.setColor(Theme.FIELD_DARK);
+        addressField.setCornerRadius(dp(22));
+        addressField.setStroke(dp(1), Theme.ACCENT_DARK);
+        address.setBackground(addressField);
         address.setPadding(dp(15), 0, dp(15), 0);
         address.setImeOptions(EditorInfo.IME_ACTION_GO);
-        TextView close = button("×", "关闭隐私浏览");
+        BrowserIconView close = icon(BrowserIconView.CLOSE, getString(R.string.private_a11y_close));
         top.addView(mask, new LinearLayout.LayoutParams(dp(42), dp(44)));
         top.addView(address, new LinearLayout.LayoutParams(0, dp(44), 1f));
         top.addView(close, new LinearLayout.LayoutParams(dp(44), dp(44)));
@@ -396,26 +407,26 @@ public final class PrivateActivity extends Activity {
 
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setMax(100);
-        progress.setProgressTintList(android.content.res.ColorStateList.valueOf(Color.rgb(138, 180, 248)));
+        progress.setProgressTintList(android.content.res.ColorStateList.valueOf(Theme.ACCENT_DARK));
         progress.setVisibility(View.GONE);
         root.addView(progress, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(2)));
 
         webContainer = new FrameLayout(this);
-        webContainer.setBackgroundColor(Color.rgb(18, 20, 23));
+        webContainer.setBackgroundColor(Theme.BACKGROUND_DARK);
         LinearLayout startupSurface = new LinearLayout(this);
         startupSurface.setOrientation(LinearLayout.VERTICAL);
         startupSurface.setGravity(Gravity.CENTER);
         TextView startupName = new TextView(this);
         startupName.setText("median");
-        startupName.setTextColor(Color.WHITE);
+        startupName.setTextColor(Theme.TEXT_DARK);
         startupName.setTextSize(23f);
         startupName.setGravity(Gravity.CENTER);
         startupName.setLetterSpacing(0.08f);
         startupSurface.addView(startupName, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         TextView startupStatus = new TextView(this);
-        startupStatus.setText("正在建立独立隐私会话…");
-        startupStatus.setTextColor(Color.rgb(150, 155, 162));
+        startupStatus.setText(getString(R.string.private_status_creating));
+        startupStatus.setTextColor(Theme.MUTED_DARK);
         startupStatus.setTextSize(12f);
         startupStatus.setGravity(Gravity.CENTER);
         startupStatus.setPadding(0, dp(8), 0, 0);
@@ -427,13 +438,13 @@ public final class PrivateActivity extends Activity {
 
         LinearLayout bottom = new LinearLayout(this);
         bottom.setGravity(Gravity.CENTER);
-        TextView back = button("‹", "后退");
-        TextView forward = button("›", "前进");
-        TextView home = button("⌂", "隐私主页");
-        TextView reload = button("↻", "刷新");
-        TextView info = button("⋯", "隐私说明");
-        TextView[] actions = new TextView[] { back, forward, home, reload, info };
-        for (TextView action : actions) bottom.addView(action, new LinearLayout.LayoutParams(0, dp(52), 1f));
+        BrowserIconView back = icon(BrowserIconView.BACK, getString(R.string.chrome_action_back));
+        BrowserIconView forward = icon(BrowserIconView.FORWARD, getString(R.string.chrome_action_forward));
+        BrowserIconView home = icon(BrowserIconView.HOME, getString(R.string.private_a11y_home));
+        BrowserIconView reload = icon(BrowserIconView.RELOAD, getString(R.string.chrome_action_reload));
+        BrowserIconView info = icon(BrowserIconView.INFO, getString(R.string.private_a11y_info));
+        BrowserIconView[] actions = new BrowserIconView[] { back, forward, home, reload, info };
+        for (BrowserIconView action : actions) bottom.addView(action, new LinearLayout.LayoutParams(0, dp(52), 1f));
         root.addView(bottom, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)));
         setContentView(root);
         installSystemBarInsets(root);
@@ -455,9 +466,9 @@ public final class PrivateActivity extends Activity {
         reload.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { if (webView != null && privateProfileReady) webView.reload(); } });
         info.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
-                new AlertDialog.Builder(PrivateActivity.this).setTitle("独立隐私会话")
-                        .setMessage("此窗口运行在独立进程和独立 WebView 数据目录中，不记录 Median 历史、书签或标签会话；仍会读取普通窗口已下载的过滤订阅，但不运行持久用户脚本。关闭后会清除 Cookie、缓存及网站存储。下载已禁用，避免系统下载管理器留下记录。运营商、网站和网络管理者仍可能看到访问活动。")
-                        .setPositiveButton("知道了", null).show();
+                new AlertDialog.Builder(PrivateActivity.this, R.style.MedianAlertDialogDark).setTitle(getString(R.string.private_dialog_title))
+                        .setMessage(getString(R.string.private_dialog_message))
+                        .setPositiveButton(getString(R.string.chrome_action_got_it), null).show();
             }
         });
     }
@@ -483,12 +494,10 @@ public final class PrivateActivity extends Activity {
         target.requestApplyInsets();
     }
 
-    private TextView button(String text, String description) {
-        TextView view = new TextView(this);
-        view.setText(text);
-        view.setTextColor(Color.rgb(220, 223, 228));
-        view.setTextSize(25f);
-        view.setGravity(Gravity.CENTER);
+    /** 路径图标按钮：与主界面 BrowserIconView 同源，替换掉跨 ROM 字形不一的 Unicode 字符（F-08）。 */
+    private BrowserIconView icon(int icon, String description) {
+        BrowserIconView view = new BrowserIconView(this, icon);
+        view.setTintColor(Theme.TEXT_DARK);
         view.setContentDescription(description);
         return view;
     }
@@ -523,7 +532,7 @@ public final class PrivateActivity extends Activity {
             }
             @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) {
                 if (activityDestroyed || view != webView) return;
-                if (fileChooserCallback != null && fileChooserView == view) finishFileChooser(null);
+                if (fileChooser != null && view == webView) fileChooser.onPageStarted(view);
                 startedPageUrl = navigationDocumentUrl(url);
                 if (InternalNavigationPolicy.shouldClearHomeTrust(isHome(url), url)) trustedHome = false;
                 pageHost = host(url);
@@ -542,7 +551,7 @@ public final class PrivateActivity extends Activity {
             @Override public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
                 handler.cancel();
                 if (!activityDestroyed && view == webView)
-                    Toast.makeText(PrivateActivity.this, "证书验证失败，已停止加载", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(PrivateActivity.this, getString(R.string.private_toast_ssl_failed), Toast.LENGTH_SHORT).show();
             }
             @Override public void onPageFinished(WebView view, String url) {
                 if (activityDestroyed || view != webView) return;
@@ -580,21 +589,12 @@ public final class PrivateActivity extends Activity {
             }
             @Override public void onPermissionRequest(android.webkit.PermissionRequest request) { if (request != null) request.deny(); }
             @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
-                finishFileChooser(null);
-                fileChooserCallback = callback;
-                fileChooserView = view;
-                fileChooserDocumentUrl = navigationDocumentUrl(view == null ? null : view.getUrl());
-                try { startActivityForResult(params.createIntent(), FILE_CHOOSER_REQUEST); return true; }
-                catch (Exception e) {
-                    finishFileChooser(null);
-                    Toast.makeText(PrivateActivity.this, "文件选择器不可用", Toast.LENGTH_SHORT).show();
-                    return true;
-                }
+                return fileChooser().onShowFileChooser(webView, view, callback, params);
             }
         });
         target.setDownloadListener(new android.webkit.DownloadListener() {
             @Override public void onDownloadStart(String url, String userAgent, String disposition, String mime, long size) {
-                Toast.makeText(PrivateActivity.this, "隐私窗口不写入系统下载记录", Toast.LENGTH_SHORT).show();
+                Toast.makeText(PrivateActivity.this, getString(R.string.private_toast_download_blocked), Toast.LENGTH_SHORT).show();
             }
         });
     }
@@ -609,20 +609,20 @@ public final class PrivateActivity extends Activity {
             if ("search".equals(action))
                 loadInput(parsed.getQueryParameter("q"), parsed.getQueryParameter("engine"));
             else if ("bookmarks".equals(action))
-                Toast.makeText(this, "隐私窗口不读取或保存书签", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, getString(R.string.private_toast_bookmark_blocked), Toast.LENGTH_SHORT).show();
             return true;
         }
         String scheme = parsed.getScheme();
         if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) {
             try { NetworkSecurity.parseHttpUrl(url); return false; }
             catch (Exception invalid) {
-                Toast.makeText(this, "已阻止无效或含凭据的网址", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, getString(R.string.private_toast_invalid_url), Toast.LENGTH_SHORT).show();
                 return true;
             }
         }
         if ("about:blank".equalsIgnoreCase(url)) return false;
         if ("data".equalsIgnoreCase(scheme) || "about".equalsIgnoreCase(scheme)) {
-            Toast.makeText(this, "已阻止网页跳转到不透明内部地址", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, getString(R.string.private_toast_opaque_target_blocked), Toast.LENGTH_SHORT).show();
             return true;
         }
         confirmExternal(url);
@@ -644,7 +644,7 @@ public final class PrivateActivity extends Activity {
         trustedHome = false;
         if (OmniboxInput.isExplicitHttpUrl(value)) {
             try { loadNetworkUrl(UrlCleaner.cleanTracking(NetworkSecurity.parseHttpUrl(value).toString())); }
-            catch (Exception invalid) { Toast.makeText(this, "网址无效或包含不安全的凭据", Toast.LENGTH_SHORT).show(); }
+            catch (Exception invalid) { Toast.makeText(this, getString(R.string.private_toast_url_insecure), Toast.LENGTH_SHORT).show(); }
         } else if (OmniboxInput.looksLikeWebAddress(value)) {
             try { loadNetworkUrl(UrlCleaner.cleanTracking(NetworkSecurity.parseHttpsUrl(OmniboxInput.withDefaultHttpsScheme(value)).toString())); }
             catch (Exception invalid) { search(value, engine); }
@@ -658,7 +658,9 @@ public final class PrivateActivity extends Activity {
             if ("baidu".equals(engine)) loadNetworkUrl("https://www.baidu.com/s?wd=" + encoded);
             else if ("bing".equals(engine)) loadNetworkUrl("https://www.bing.com/search?q=" + encoded);
             else loadNetworkUrl("https://www.google.com/search?q=" + encoded);
-        } catch (Exception ignored) {}
+        } catch (Exception ignored) {
+            if (BuildConfig.DEBUG) Log.w(TAG, "构建搜索地址失败", ignored);
+        }
     }
 
     private void loadNetworkUrl(String url) {
@@ -737,15 +739,15 @@ public final class PrivateActivity extends Activity {
     }
 
     private void confirmExternal(final String url) {
-        new AlertDialog.Builder(this).setTitle("离开隐私窗口？")
-                .setMessage("外部应用可能记录这次操作。仅在你信任当前网站时继续。")
-                .setPositiveButton("继续", new android.content.DialogInterface.OnClickListener() {
+        new AlertDialog.Builder(this, R.style.MedianAlertDialogDark).setTitle(getString(R.string.private_dialog_leave_title))
+                .setMessage(getString(R.string.private_dialog_leave_message))
+                .setPositiveButton(getString(R.string.chrome_action_continue), new android.content.DialogInterface.OnClickListener() {
                     @Override public void onClick(android.content.DialogInterface dialog, int which) {
                         try {
                             Intent intent;
                             if (url.regionMatches(true, 0, "intent:", 0, 7)) {
                                 Intent parsed = Intent.parseUri(url, Intent.URI_INTENT_SCHEME);
-                                if (parsed.getData() == null) throw new IllegalArgumentException("外部地址无效");
+                                if (parsed.getData() == null) throw new IllegalArgumentException(getString(R.string.private_error_external_url_invalid));
                                 intent = new Intent(Intent.ACTION_VIEW, parsed.getData());
                             } else intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
                             intent.addCategory(Intent.CATEGORY_BROWSABLE);
@@ -757,9 +759,9 @@ public final class PrivateActivity extends Activity {
                             intent.setFlags(intent.getFlags() & ~unsafeGrants);
                             intent.setClipData(null);
                             startActivity(intent);
-                        } catch (Exception ignored) { Toast.makeText(PrivateActivity.this, "无法打开链接", Toast.LENGTH_SHORT).show(); }
+                        } catch (Exception ignored) { Toast.makeText(PrivateActivity.this, getString(R.string.private_toast_open_failed), Toast.LENGTH_SHORT).show(); }
                     }
-                }).setNegativeButton("取消", null).show();
+                }).setNegativeButton(getString(R.string.chrome_action_cancel), null).show();
     }
 
     private static boolean isHome(String url) { return UrlCleaner.isInternalPage(url, "median-private.invalid"); }
@@ -773,24 +775,31 @@ public final class PrivateActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == FILE_CHOOSER_REQUEST && fileChooserCallback != null) {
-            Uri[] result = null;
-            try { result = WebChromeClient.FileChooserParams.parseResult(resultCode, data); }
-            catch (RuntimeException ignored) {}
-            WebView chooserView = fileChooserView;
-            String current = chooserView == null ? null : chooserView.getUrl();
-            if (chooserView == null || chooserView != webView || activityDestroyed ||
-                    !fileChooserDocumentUrl.equals(navigationDocumentUrl(current))) result = null;
-            finishFileChooser(result);
-        }
+        if (fileChooser != null) fileChooser.handleResult(requestCode, resultCode, data, webView);
     }
 
-    private void finishFileChooser(Uri[] result) {
-        ValueCallback<Uri[]> callback = fileChooserCallback;
-        fileChooserCallback = null;
-        fileChooserView = null;
-        fileChooserDocumentUrl = "";
-        if (callback != null) try { callback.onReceiveValue(result); } catch (RuntimeException ignored) {}
+    private FileChooserController fileChooser() {
+        if (fileChooser == null) {
+            fileChooser = new FileChooserController(new FileChooserController.Host() {
+                @Override public void startFileChooser(Intent intent, int requestCode) {
+                    startActivityForResult(intent, requestCode);
+                }
+
+                @Override public String navigationDocumentUrl(String url) {
+                    return PrivateActivity.navigationDocumentUrl(url);
+                }
+
+                @Override public void showNoFilePicker() {
+                    Toast.makeText(PrivateActivity.this,
+                            getString(R.string.private_toast_file_picker_unavailable), Toast.LENGTH_SHORT).show();
+                }
+
+                @Override public boolean isActivityDestroyed() {
+                    return activityDestroyed;
+                }
+            }, 501, false);
+        }
+        return fileChooser;
     }
 
     private void handlePrivateBack() {
@@ -862,7 +871,7 @@ public final class PrivateActivity extends Activity {
         handler.removeCallbacksAndMessages(null);
         if (startupExecutor != null) startupExecutor.shutdownNow();
         startupExecutor = null;
-        finishFileChooser(null);
+        if (fileChooser != null) fileChooser.finish(null);
         if (webView != null) {
             WebView closing = webView;
             webView = null;
@@ -890,6 +899,8 @@ public final class PrivateActivity extends Activity {
             WebViewDatabase database = WebViewDatabase.getInstance(this);
             database.clearHttpAuthUsernamePassword();
             database.clearFormData();
-        } catch (RuntimeException ignored) {}
+        } catch (RuntimeException ignored) {
+            if (BuildConfig.DEBUG) Log.w(TAG, "清除隐私配置数据失败", ignored);
+        }
     }
 }

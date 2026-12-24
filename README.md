@@ -10,15 +10,15 @@
 广告过滤 · 本地密码库 · 用户脚本 · 离线阅读</p>
 
 <p>
-  <a href="https://github.com/bi-box/Median/releases/tag/v2.4.0">
-    <img src="https://img.shields.io/badge/Download-APK%202.4.0-2F6FEB?style=for-the-badge&amp;logo=android&amp;logoColor=white" alt="下载 Android APK 2.4.0">
+  <a href="https://github.com/bi-box/Median/releases">
+    <img src="https://img.shields.io/badge/Download-APK-2F6FEB?style=for-the-badge&amp;logo=android&amp;logoColor=white" alt="下载 Android APK">
   </a>
 </p>
 
 <p>
   <img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=for-the-badge&amp;logo=android&amp;logoColor=white" alt="Android 8.0+">
   <img src="https://img.shields.io/badge/Engine-System%20WebView-181A1F?style=for-the-badge" alt="Android System WebView">
-  <img src="https://img.shields.io/badge/APK-~300%20KB-E8A33D?style=for-the-badge" alt="APK 约 300 KB">
+  <img src="https://img.shields.io/badge/APK-~510%20KB-E8A33D?style=for-the-badge" alt="APK 约 510 KB">
   <img src="https://img.shields.io/badge/License-GPL--3.0-6E7681?style=for-the-badge" alt="GPL-3.0 开源许可">
 </p>
 
@@ -31,7 +31,7 @@
  
 </p>
 
-<sub><a href="#设计哲学">设计哲学</a> &nbsp;·&nbsp; <a href="#核心功能">核心功能</a> &nbsp;·&nbsp; <a href="#界面预览">界面预览</a> &nbsp;·&nbsp; <a href="#立即安装">立即安装</a> &nbsp;·&nbsp; <a href="#隐私与安全">隐私与安全</a> &nbsp;·&nbsp; <a href="#常见问题">常见问题</a> &nbsp;·&nbsp; <a href="#开发者">开发者</a></sub>
+<sub><a href="#近期更新">近期更新</a> &nbsp;·&nbsp; <a href="#设计哲学">设计哲学</a> &nbsp;·&nbsp; <a href="#核心功能">核心功能</a> &nbsp;·&nbsp; <a href="#界面预览">界面预览</a> &nbsp;·&nbsp; <a href="#立即安装">立即安装</a> &nbsp;·&nbsp; <a href="#隐私与安全">隐私与安全</a> &nbsp;·&nbsp; <a href="#常见问题">常见问题</a> &nbsp;·&nbsp; <a href="#开发者">开发者</a></sub>
 
 </div>
 
@@ -41,12 +41,25 @@
 
 Median 用设备自带的 **Android System WebView** 渲染网页，因此应用本身可以保持得很小；广告过滤、密码管理、用户脚本、下载与离线阅读都在应用内完成，不必再装插件。书签、历史、密码等数据默认留在本机，备份文件由你自己保管。
 
+## 近期更新
+
+2.5.0 – 2.9.1 的改动集中在六个方向（每一条都能在 `CHANGELOG.md` 里按版本查到原文）：
+
+| 方向 | 改了什么 |
+|---|---|
+| 下载中心 | 支持多选删除（长按进多选，逐条复用单条删除规则）；已完成记录可删文件（二次确认，三条删除路径统一）；批量删除/清理会一并摘掉遗留记录背后的系统下载任务；陈旧的 start/resume/pause/cancel 不再把记录推出终态或重发通知；下载完成有独立通知并可直接打开；「系统任务消失的活跃记录回落成已取消」抽成纯函数并配自测矩阵 |
+| 启动与 chrome | 点图标回前台不再被当成冷启动（「启动时打开」只对冷启生效）；竖屏 56 dp / 横屏 52 dp 的紧凑 chrome，底部图标占满内容区、不再浮在条中间；地址栏显示连接状态与路径、加载中给停止、编辑态有出口；页面内自建查找条 |
+| 弹层与设置 | 设置内搜索（拼音/英文别名）；文件夹编辑器与页面工具迁自绘 sheet、入口与命名统一；错误页「返回上一页」按 URL 判步长 |
+| 主题与无障碍 | 三态主题跟随系统、深色弹窗与下载中心调色板统一；字体放大真正生效（WebView `textZoom` 跟随系统）；`reduceMotion` 下零动画；chrome 触摸目标 48 dp、焦点环与无障碍角色补齐 |
+| 首页与隐私 | 主页脚本注入转义、外观面板值直选与撤销；书签图标持久缓存，冷启不再退回占位字母；favicon 双上限 + LRU 淘汰并纳入「清除数据」 |
+| 工程与判据 | 构建脚本执行位修正（干净 clone 上 `./gradlew` / `./tools/*.sh` 不再 permission denied）；版本号单源、发版产物名固定；CI 去掉已失效的 `android-actions/setup-android` 依赖；静态检查与自测带「改坏必红」的阴性控制（判据自身也要被证明有判别力） |
+
 ## 设计哲学
 
 <img src="assets/philosophy.svg" alt="无限进步，无限优化，无限极速">
 
 - **无限进步** —— 没有「做完了」的版本：主菜单、页面恢复、过滤引擎、脚本 API，每一版都在修上一版的粗糙处，改动全部公开在[更新记录](CHANGELOG.md)里。
-- **无限优化** —— 单 APK 约 300 KB，不打包私有内核；网络拦截、启动与数据加载在关键路径上反复打磨，能少做的事就不做。
+- **无限优化** —— 单 APK 约 510 KB（无私有内核、无第三方 UI 库），网络拦截、启动与数据加载在关键路径上反复打磨，能少做的事就不做。
 - **无限极速** —— 把等待留给网络，而不是应用本身：渲染交给系统 WebView，交互与导航尽量直接，不让外壳拖慢页面。
 
 ## 核心功能
@@ -141,21 +154,21 @@ Median 用设备自带的 **Android System WebView** 渲染网页，因此应用
 ## 立即安装
 
 <p>
-  <a href="https://github.com/bi-box/Median/releases/tag/v2.4.0"><strong>⬇ 下载 Median Browser 2.4.0（单 APK）</strong></a>
+  <a href="https://github.com/bi-box/Median/releases"><strong>⬇ 前往 Releases 下载 Median Browser（单 APK）</strong></a>
 </p>
 
-1. 下载 `MedianBrowser-v2.4.0.apk`（附件名带 `v`，与 `v*` tag 一致）。
+1. 下载 `MedianBrowser-2.9.1.apk`。
 2. 首次侧载时，按 Android 提示允许当前应用「安装未知应用」。
 3. 打开 APK，确认安装，完成后即可启动。
 
 | 项目 | 信息 |
 |---|---|
-| 版本 | 2.4.0（versionCode 103） |
-| 安装包 | `MedianBrowser-v2.4.0.apk`，SHA-256 见 release 附件 `SHA256SUMS.txt` |
+| 版本 | 2.9.1（versionCode 121） |
+| 安装包 | `MedianBrowser-2.9.1.apk`，SHA-256 见 Release 附件的 `SHA256SUMS.txt` |
 | 包名 | `com.xinyv.median.compat` |
 | 最低系统 | Android 8.0（API 26）；隐私窗口需 Android 9.0（API 28） |
 | 网页引擎 | 设备提供的 Android System WebView |
-| 升级 | 与既有正式版同签名，可覆盖安装 |
+| 升级 | 与既有官方发布包同签名，可覆盖安装；升级前建议先用浏览器内备份功能导出重要数据 |
 
 > [!IMPORTANT]
 > 网页兼容性与安全补丁取决于设备的 System WebView，建议保持系统和 WebView 更新。从旧版升级前，先用浏览器内的备份功能导出重要数据。
@@ -290,11 +303,15 @@ Median 用设备自带的 **Android System WebView** 渲染网页，因此应用
 
 **macOS / Linux**
 
+JDK 17（实测基线 `openjdk 17.0.2`）。仓库里的 `gradlew` 是自研 bootstrap 脚本，用 `bash` 前缀调用可避免不同文件系统上的执行位差异：
+
 ```bash
-./gradlew lintRelease testReleaseUnitTest assembleRelease
+bash ./gradlew lintRelease testReleaseUnitTest assembleRelease
 ```
 
-Release 附件上传 `MedianBrowser-v<版本号>.apk`（文件名与 `v*` tag 一致），SHA-256 以 release 附件中的 `SHA256SUMS.txt` 为准（每次构建产物不同，不在仓库内固定）。
+需要跑完整门禁时用 `bash tools/verify.sh`（内含静态检查 + debug/release 全量任务）。
+
+Release 附件上传 `MedianBrowser-2.9.1.apk`；APK、AAB 与 R8 mapping 的 SHA-256 以 Release 附件里的 `SHA256SUMS.txt` 为准。
 
 ### 项目文档
 
