@@ -138,7 +138,15 @@ selftest_inferred_sources() {  # $1=自测名 $2=自测源码路径：被引用�
 import os, re, sys
 name, src_dir, test_src = sys.argv[1], sys.argv[2], sys.argv[3]
 base = name[:-len("SelfTest")] if name.endswith("SelfTest") else name
-available = {f[:-5] for f in os.listdir(src_dir) if f.endswith(".java")}
+available = {f[:-5]: os.path.join(src_dir, f) for f in os.listdir(src_dir) if f.endswith(".java")}
+# Fork: production classes may reference com.xinyv.median.tailnet (e.g. FaviconStore
+# -> TailnetGateway, AdaptiveDownloadService -> TailnetGateway); include that
+# subpackage in the inference universe so auto-discovered tests still compile.
+tailnet_dir = os.path.join(src_dir, "tailnet")
+if os.path.isdir(tailnet_dir):
+    for f in os.listdir(tailnet_dir):
+        if f.endswith(".java") and f[:-5] not in available:
+            available[f[:-5]] = os.path.join(tailnet_dir, f)
 CAP = 40
 
 
@@ -154,21 +162,21 @@ def referenced(path):
         text = code_only(open(path, encoding="utf-8").read())
     except OSError:
         return set()
-    return set(re.findall(r"\b[A-Z][A-Za-z0-9_]*\b", text)) & available
+    return set(re.findall(r"\b[A-Z][A-Za-z0-9_]*\b", text)) & set(available)
 
 
-selected = {base} & available
+selected = {base} & set(available)
 selected |= referenced(test_src)
 while True:
     added = set()
     for cls in sorted(selected):
-        added |= referenced(os.path.join(src_dir, cls + ".java"))
+        added |= referenced(available[cls])
     grown = added - selected
     if not grown or len(selected | grown) > CAP:
         break
     selected |= grown
 for word in sorted(selected):
-    print(os.path.join(src_dir, word + ".java"))
+    print(available[word])
 PY
 }
 write_android_stubs() {  # $1=输出目录，其余=参与编译的源码：按其中的 R.<type>.<name> 引用生成最小 R/BuildConfig
@@ -197,6 +205,7 @@ lines.append("}")
 (out / "com/xinyv/median/BuildConfig.java").write_text(
     "package com.xinyv.median;\n\npublic final class BuildConfig {\n"
     "    public static final boolean DEBUG = false;\n"
+    "    public static final boolean TAILNET_ENABLED = false;\n"
     "    public static final String APPLICATION_ID = \"com.xinyv.median.compat\";\n"
     "    public static final int VERSION_CODE = 0;\n"
     "    public static final String VERSION_NAME = \"0.0\";\n"
