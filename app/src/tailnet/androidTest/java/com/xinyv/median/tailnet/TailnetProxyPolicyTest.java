@@ -14,6 +14,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.List;
 
 @RunWith(AndroidJUnit4.class)
@@ -127,15 +128,19 @@ public final class TailnetProxyPolicyTest {
         TailnetController controller = new TailnetController(context);
         Field callbackField = TailnetController.class.getDeclaredField("logCallback");
         callbackField.setAccessible(true);
-        tsnetbridge.LogCallback callback = (tsnetbridge.LogCallback) callbackField.get(controller);
-        callback.onLog("first");
-        callback.onLog("");
-        callback.onLog(null);
-        callback.onLog("second");
-        callback.onLog("third");
+        // The bridge callback type lives in the generated tsnetbridge package,
+        // which this test classpath does not expose; drive it reflectively.
+        Object callback = callbackField.get(controller);
+        Method onLog = callback.getClass().getMethod("onLog", String.class);
+        onLog.setAccessible(true);
+        onLog.invoke(callback, "first");
+        onLog.invoke(callback, "");
+        onLog.invoke(callback, new Object[] {null});
+        onLog.invoke(callback, "second");
+        onLog.invoke(callback, "third");
         assertEquals("empty and null lines are dropped, order preserved",
                 "first\nsecond\nthird", controller.recentProxyLogs());
-        for (int i = 1; i <= 205; i++) callback.onLog("line-" + i);
+        for (int i = 1; i <= 205; i++) onLog.invoke(callback, "line-" + i);
         String logs = controller.recentProxyLogs();
         String[] lines = logs.split("\n");
         assertEquals("only the latest display window survives", 10, lines.length);
