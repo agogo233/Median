@@ -2,8 +2,8 @@
 
 ## Unreleased · Tailnet 变体
 
-- 修复内网 `http://` 页面白屏：代理来源门禁放宽——顶层导航只需 `Sec-Fetch-Dest: document`（部分 WebView 不发送 `Sec-Fetch-Mode`），内网页面的同源子资源凭 `Sec-Fetch-Site: same-origin` 放行（覆盖不发送 Referer 的页面）；跨站/跨源借道依旧拒绝（`same-site` 不单独信任）。
-- Tailnet 白屏可诊断：来源门禁 403 时记录被判拒的 fetch 元数据，主文档 403/502 时 WebView 侧直接 toast；Tailnet 设置新增"代理诊断"行（当前代理模式与原因、路由条数）与最近代理日志（环形缓冲 200 行，展示最近 10 行）。
+- 修复内网 `http://` 页面白屏：代理来源门禁放宽——顶层导航只需 `Sec-Fetch-Dest: document`（部分 WebView 不发送 `Sec-Fetch-Mode`），内网页面的同源子资源凭 `Sec-Fetch-Site: same-origin` 放行（覆盖不发送 Referer 的页面）；跨站/跨源借道依旧拒绝（`same-site` 不单独信任）。另新增对 WebView 由 App 主动发起的顶层导航放行（无任何 Fetch Metadata、GET、浏览器 UA、文档 Accept），此类导航不携带 `Sec-Fetch-*`，此前会误判 403 导致白屏。
+- Tailnet 白屏可诊断：来源门禁 403 时记录被判拒的 fetch 元数据，主文档 403/502 时 WebView 侧直接 toast；Tailnet 设置新增"代理诊断"行（当前代理模式与原因、路由条数）与最近代理日志（环形缓冲 200 行，展示最近 10 行）。诊断对话框新增"Tailnet 网络状态"（已接受子网路由 + 节点在线/中继/通告路由）与"复制日志"按钮（模式摘要 + 网络状态 + 全部 200 行日志复制到剪贴板）。
 - 连接后共享路由仍为空时按 1/2/5/10s 自动补取（RouteAll 应用与首次 ListRoutes 存在竞态），拿到路由前不再让反向 bypass 集为空。
 - Tailnet 本地代理转发增加写/空闲截止：单次写 60s、空闲 120s（握手阶段 30s），避免停滞对端无限钉住转发协程。
 - 未选 exit node 时 SOCKS5 与 UDP 发送同样接入目标门禁：仅放行 Tailnet 内网目标，公共目标按规则拒绝，堵住旁路监听口被本机其他应用借道出公网的缺口。

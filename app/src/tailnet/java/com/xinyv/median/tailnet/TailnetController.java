@@ -371,9 +371,18 @@ final class TailnetController implements TailnetGateway {
 
     /** The most recent bridge log lines (oldest first), for diagnostics. */
     @Override public String recentProxyLogs() {
+        return tailProxyLogTail(PROXY_LOG_DISPLAY);
+    }
+
+    /** The entire bounded bridge log ring (oldest first, up to the ring cap), for clipboard export. */
+    @Override public String recentProxyLogsFull() {
+        return tailProxyLogTail(PROXY_LOG_LIMIT);
+    }
+
+    private String tailProxyLogTail(int maxLines) {
         StringBuilder out = new StringBuilder();
         synchronized (proxyLog) {
-            int skip = Math.max(0, proxyLog.size() - PROXY_LOG_DISPLAY);
+            int skip = Math.max(0, proxyLog.size() - maxLines);
             int index = 0;
             for (String line : proxyLog) {
                 if (index++ < skip) continue;
@@ -382,6 +391,16 @@ final class TailnetController implements TailnetGateway {
             }
         }
         return out.toString();
+    }
+
+    /** Accepted subnet routes + advertising peers (online/relay), for the diagnostics panel. */
+    @Override public String networkDiagnostics() {
+        if (!connected) return "";
+        try {
+            return Tsnetbridge.getProxyDiagnostics();
+        } catch (RuntimeException | LinkageError error) {
+            return "";
+        }
     }
 
     @Override public String loginUrl() {

@@ -69,5 +69,8 @@ func QueryDNS(name, queryType string) (string, error) {
 	return Default().QueryDNS(name, queryType)
 }
 func ListRoutes() (string, error) { return Default().ListRoutes() }
-func DataPlaneLastError() string  { return Default().DataPlaneLastError() }
-func BridgeVersion() string       { return Version }
+func GetProxyDiagnostics() (string, error) {
+	return Default().GetProxyDiagnostics()
+}
+func DataPlaneLastError() string { return Default().DataPlaneLastError() }
+func BridgeVersion() string      { return Version }

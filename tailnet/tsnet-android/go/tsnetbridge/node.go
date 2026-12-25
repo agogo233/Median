@@ -1045,6 +1045,86 @@ func (n *Node) refreshSubnetRoutes() {
 	}
 }
 
+// proxyDiagnosticsView is the JSON shape consumed by the Android diagnostics
+// panel. It is local-only and carries no secrets: peer host names, online
+// state, the active relay (DERP) and the subnets each peer advertises.
+type proxyDiagnosticsView struct {
+	Routes []string               `json:"routes"`
+	Peers  []proxyDiagnosticsPeer `json:"peers"`
+}
+
+type proxyDiagnosticsPeer struct {
+	HostName      string   `json:"hostName"`
+	DNSName       string   `json:"dnsName"`
+	Online        bool     `json:"online"`
+	Relay         string   `json:"relay"`
+	PrimaryRoutes []string `json:"primaryRoutes"`
+}
+
+// GetProxyDiagnostics returns the shared subnet routes plus the peers that
+// advertise them, for the diagnostics panel. It is the same status snapshot
+// ListRoutes uses, so the route gate and the panel can never disagree about
+// whether a target is on an advertised subnet.
+func (n *Node) GetProxyDiagnostics() (string, error) {
+	srv := n.runningServer()
+	if srv == nil {
+		return "", ErrNotRunning
+	}
+	lc, err := srv.LocalClient()
+	if err != nil {
+		return "", bridgeErr(CodeIO, "diagnostics: local client", err)
+	}
+	ctx, cancel := context.WithTimeout(n.dialCtx(), 10*time.Second)
+	defer cancel()
+	st, err := lc.Status(ctx)
+	if err != nil || st == nil {
+		return "", bridgeErr(CodeIO, "diagnostics: status", err)
+	}
+	seenRoutes := map[string]struct{}{}
+	peers := make([]proxyDiagnosticsPeer, 0, len(st.Peer))
+	for _, peer := range st.Peer {
+		if peer == nil {
+			continue
+		}
+		view := proxyDiagnosticsPeer{
+			HostName: peer.HostName,
+			DNSName:  peer.DNSName,
+			Online:   peer.Online,
+			Relay:    peer.Relay,
+		}
+		if peer.PrimaryRoutes != nil {
+			for _, route := range peer.PrimaryRoutes.AsSlice() {
+				if !route.IsValid() {
+					continue
+				}
+				text := route.String()
+				seenRoutes[text] = struct{}{}
+				view.PrimaryRoutes = append(view.PrimaryRoutes, text)
+			}
+		}
+		peers = append(peers, view)
+	}
+	routes := make([]string, 0, len(seenRoutes))
+	for route := range seenRoutes {
+		routes = append(routes, route)
+	}
+	sort.Strings(routes)
+	sort.Slice(peers, func(i, j int) bool {
+		if peers[i].Online != peers[j].Online {
+			return peers[i].Online
+		}
+		if peers[i].HostName != peers[j].HostName {
+			return peers[i].HostName < peers[j].HostName
+		}
+		return peers[i].DNSName < peers[j].DNSName
+	})
+	b, jerr := json.Marshal(proxyDiagnosticsView{Routes: routes, Peers: peers})
+	if jerr != nil {
+		return "", bridgeErr(CodeIO, "diagnostics: marshal", jerr)
+	}
+	return string(b), nil
+}
+
 // QueryDNS executes a DNS query through the node's resolver and returns JSON
 // with base64-encoded response bytes plus the resolvers used. The Android
 // split-DNS controller uses this for names that are not MagicDNS peers.

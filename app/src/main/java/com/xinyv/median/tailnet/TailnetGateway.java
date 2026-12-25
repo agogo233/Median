@@ -62,4 +62,14 @@ public interface TailnetGateway {
 
     /** The most recent sanitized bridge log lines (up to 10, oldest first), or empty. */
     String recentProxyLogs();
+
+    /** The entire sanitized bridge log ring (up to 200 lines, oldest first), or empty. */
+    String recentProxyLogsFull();
+
+    /**
+     * JSON network snapshot for diagnostics: accepted subnet routes plus the
+     * peers advertising them (hostName/online/relay/primaryRoutes), or empty
+     * when not connected.
+     */
+    String networkDiagnostics();
 }

@@ -9328,13 +9328,28 @@ public final class MainActivity extends Activity implements Runnable {
         if (!quiet) startTailnetPoll();
     }
 
-    /** Proxy diagnostics for the Tailnet sheet: mode line + recent bridge log. */
+    /** Proxy diagnostics for the Tailnet sheet: mode line + network status + recent bridge log. */
     private void showTailnetProxyDiagnostics() {
-        String logs = tailnet.recentProxyLogs();
+        final String logs = tailnet.recentProxyLogs();
+        fetchTailnetNetwork(new TailnetNetworkConsumer() {
+            @Override public void accept(final String network) {
+                uiHandler.post(new Runnable() {
+                    @Override public void run() {
+                        if (activityDestroyed) return;
+                        showTailnetProxyDiagnosticsDialog(network, logs);
+                    }
+                });
+            }
+        });
+    }
+
+    private void showTailnetProxyDiagnosticsDialog(String network, String logs) {
         String message = tailnet.proxyModeSummary()
+                + (network.length() == 0 ? "" : "\n\n" + network)
                 + (logs.length() == 0 ? "\n\n暂无代理日志" : "\n\n" + logs);
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Tailnet 代理诊断")
                 .setMessage(message)
+                .setNeutralButton("复制日志", null)
                 .setPositiveButton(getString(R.string.chrome_action_close),
                         new DialogInterface.OnClickListener() {
                             @Override public void onClick(DialogInterface dialog, int which) {
@@ -9348,6 +9363,92 @@ public final class MainActivity extends Activity implements Runnable {
                 }).create();
         secureDialog(dialog);
         dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View view) {
+                if (activityDestroyed) return;
+                copyTailnetDiagnostics();
+                toast("已复制代理日志");
+            }
+        });
+    }
+
+    /** Fetches the Tailnet network snapshot off the UI thread (the Go bridge call can block). */
+    private void fetchTailnetNetwork(final TailnetNetworkConsumer consumer) {
+        if (tailnet == null) {
+            consumer.accept("");
+            return;
+        }
+        final TailnetGateway gateway = tailnet;
+        scriptNetworkExecutor.execute(new Runnable() {
+            @Override public void run() {
+                consumer.accept(formatTailnetNetworkStatus(gateway.networkDiagnostics()));
+            }
+        });
+    }
+
+    private interface TailnetNetworkConsumer {
+        void accept(String network);
+    }
+
+    /** Formats the diagnostics JSON into a readable "Tailnet 网络状态" block, or empty when unavailable. */
+    private String formatTailnetNetworkStatus(String json) {
+        if (json == null || json.length() == 0) return "";
+        try {
+            JSONObject root = new JSONObject(json);
+            StringBuilder out = new StringBuilder("Tailnet 网络状态");
+            JSONArray routes = root.optJSONArray("routes");
+            if (routes != null && routes.length() > 0) {
+                out.append("\n已接受子网路由:");
+                for (int i = 0; i < routes.length(); i++) {
+                    out.append("\n  · ").append(routes.optString(i));
+                }
+            }
+            JSONArray peers = root.optJSONArray("peers");
+            if (peers != null && peers.length() > 0) {
+                out.append("\n节点:");
+                for (int i = 0; i < peers.length(); i++) {
+                    JSONObject peer = peers.optJSONObject(i);
+                    if (peer == null) continue;
+                    String name = peer.optString("hostName", "");
+                    if (name.length() == 0) name = peer.optString("dnsName", "");
+                    String relay = peer.optString("relay", "");
+                    out.append("\n  · ").append(name)
+                            .append(peer.optBoolean("online") ? " 在线" : " 离线");
+                    if (relay.length() > 0) out.append(" · 中继 ").append(relay);
+                    JSONArray peerRoutes = peer.optJSONArray("primaryRoutes");
+                    if (peerRoutes != null && peerRoutes.length() > 0) {
+                        for (int j = 0; j < peerRoutes.length(); j++) {
+                            out.append("\n      - ").append(peerRoutes.optString(j));
+                        }
+                    }
+                }
+            }
+            return out.toString();
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    /** Copies the full diagnostics (mode + network status + complete log ring) to the clipboard. */
+    private void copyTailnetDiagnostics() {
+        if (tailnet == null) return;
+        final String mode = tailnet.proxyModeSummary();
+        final String logs = tailnet.recentProxyLogsFull();
+        fetchTailnetNetwork(new TailnetNetworkConsumer() {
+            @Override public void accept(final String network) {
+                uiHandler.post(new Runnable() {
+                    @Override public void run() {
+                        if (activityDestroyed) return;
+                        ClipboardManager manager = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                        if (manager == null) return;
+                        StringBuilder text = new StringBuilder(mode);
+                        if (network.length() > 0) text.append("\n\n").append(network);
+                        if (logs.length() > 0) text.append("\n\n").append(logs);
+                        manager.setPrimaryClip(ClipData.newPlainText("Tailnet 代理日志", text.toString()));
+                    }
+                });
+            }
+        });
     }
 
     private void showTailnetConfigDialog() {

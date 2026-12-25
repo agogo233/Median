@@ -387,7 +387,7 @@ func TestHTTPProxyOriginPolicy(t *testing.T) {
 	defer n.StopHTTPProxy()
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 
-	statusFor := func(headers string) int {
+	statusForMethod := func(method string, headers string) int {
 		t.Helper()
 		c, err := net.Dial("tcp", addr)
 		if err != nil {
@@ -395,7 +395,7 @@ func TestHTTPProxyOriginPolicy(t *testing.T) {
 		}
 		defer c.Close()
 		c.SetDeadline(time.Now().Add(5 * time.Second))
-		request := "GET http://origin.test/ HTTP/1.1\r\nHost: origin.test\r\n" + headers + "\r\n"
+		request := method + " http://origin.test/ HTTP/1.1\r\nHost: origin.test\r\n" + headers + "\r\n"
 		if _, err := io.WriteString(c, request); err != nil {
 			t.Fatal(err)
 		}
@@ -408,8 +408,14 @@ func TestHTTPProxyOriginPolicy(t *testing.T) {
 		return resp.StatusCode
 	}
 
+	const (
+		webviewAccept = "Accept: text/html,application/xhtml+xml\r\n"
+		webviewUA     = "User-Agent: Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36\r\n"
+		davlikUA      = "User-Agent: Dalvik/2.1.0 (Linux; U; Android 14)\r\n"
+	)
+
 	t.Run("app token is accepted and stripped before upstream", func(t *testing.T) {
-		if got := statusFor("X-Median-Tailnet-Internal: session-token\r\n"); got != http.StatusOK {
+		if got := statusForMethod("GET", "X-Median-Tailnet-Internal: session-token\r\n"); got != http.StatusOK {
 			t.Fatalf("status = %d, want %d", got, http.StatusOK)
 		}
 		mu.Lock()
@@ -423,29 +429,48 @@ func TestHTTPProxyOriginPolicy(t *testing.T) {
 
 	cases := []struct {
 		name    string
+		method  string
 		headers string
 		want    int
 	}{
-		{"internal origin", "Origin: http://100.64.0.1\r\n", http.StatusOK},
-		{"browser navigation", "Sec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\n", http.StatusOK},
+		{"internal origin", "", "Origin: http://100.64.0.1\r\n", http.StatusOK},
+		{"browser navigation", "", "Sec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\n", http.StatusOK},
 		// Some WebView builds only tag the destination document; that alone
 		// is the navigation proof (a subresource fetch never claims it).
-		{"navigation dest only", "Sec-Fetch-Dest: document\r\n", http.StatusOK},
+		{"navigation dest only", "", "Sec-Fetch-Dest: document\r\n", http.StatusOK},
 		// Same-origin subresources cover Referrer-Policy: no-referrer pages
 		// whose Referer is empty.
-		{"same-origin subresource", "Sec-Fetch-Site: same-origin\r\n", http.StatusOK},
+		{"same-origin subresource", "", "Sec-Fetch-Site: same-origin\r\n", http.StatusOK},
 		// "same-site" alone is not trusted: a public sibling subdomain could
 		// share the registrable site with a split-DNS internal name.
-		{"same-site subresource", "Sec-Fetch-Site: same-site\r\n", http.StatusForbidden},
+		{"same-site subresource", "", "Sec-Fetch-Site: same-site\r\n", http.StatusForbidden},
 		// A public page embedding an internal target stays rejected.
-		{"cross-site subresource", "Sec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: no-cors\r\n", http.StatusForbidden},
-		{"no origin at all", "", http.StatusForbidden},
-		{"public referer", "Referer: http://public.example/page\r\n", http.StatusForbidden},
-		{"wrong token", "X-Median-Tailnet-Internal: guessed\r\n", http.StatusForbidden},
+		{"cross-site subresource", "", "Sec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: no-cors\r\n", http.StatusForbidden},
+		// Embedder-initiated navigation: WebView loadUrl sends no Fetch
+		// Metadata at all; the document Accept + browser UA identify it.
+		{"embedder navigation", "", webviewAccept + webviewUA, http.StatusOK},
+		// A renderer fetch never goes through the metadata-less path: it
+		// carries Sec-Fetch-Site even when the page hides its referrer.
+		{"renderer fetch still gated", "", "Sec-Fetch-Site: cross-site\r\n" + webviewAccept + webviewUA, http.StatusForbidden},
+		// A subresource prefetch would present a non-document Accept.
+		{"subresource accept gated", "", "Accept: */*\r\n" + webviewUA, http.StatusForbidden},
+		// The app's own java.net stack (userscript/download fetches) carries a
+		// Dalvik UA and must not slip through the browser-navigation gate.
+		{"app stack gated", "", webviewAccept + davlikUA, http.StatusForbidden},
+		// Only idempotent navigation is allowed: a form POST to an internal
+		// target must still resolve through the origin gate.
+		{"post navigation gated", "POST", webviewAccept + webviewUA, http.StatusForbidden},
+		{"no origin at all", "", "", http.StatusForbidden},
+		{"public referer", "", "Referer: http://public.example/page\r\n", http.StatusForbidden},
+		{"wrong token", "", "X-Median-Tailnet-Internal: guessed\r\n", http.StatusForbidden},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := statusFor(tc.headers); got != tc.want {
+			method := tc.method
+			if method == "" {
+				method = "GET"
+			}
+			if got := statusForMethod(method, tc.headers); got != tc.want {
 				t.Fatalf("status = %d, want %d", got, tc.want)
 			}
 		})

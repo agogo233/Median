@@ -149,6 +149,22 @@ public final class TailnetProxyPolicyTest {
         assertEquals("line-205", lines[9]);
     }
 
+    @Test public void recentProxyLogsFullKeepsRingCap() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        TailnetController controller = new TailnetController(context);
+        Field callbackField = TailnetController.class.getDeclaredField("logCallback");
+        callbackField.setAccessible(true);
+        Object callback = callbackField.get(controller);
+        Method onLog = callback.getClass().getMethod("onLog", String.class);
+        onLog.setAccessible(true);
+        for (int i = 1; i <= 205; i++) onLog.invoke(callback, "full-" + i);
+        String logs = controller.recentProxyLogsFull();
+        String[] lines = logs.split("\n");
+        assertEquals("the export window is the ring cap", 200, lines.length);
+        assertEquals("full-6", lines[0]);
+        assertEquals("full-205", lines[199]);
+    }
+
     private static void set(Object target, String name, Object value) throws Exception {
         Field field = target.getClass().getDeclaredField(name);
         field.setAccessible(true);

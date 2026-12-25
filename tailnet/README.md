@@ -85,7 +85,7 @@ adb install -r median-tailnet-debug.apk
 - 代理覆盖幂等：`applyProxy` 与私有进程的 `TailnetProxyState.apply` 都用配置指纹去重，DNS/路由轮询未变、10s 私有窗口守护或新建 WebView 时不再重复 `setProxyOverride`（Chromium 每次重设都会重建网络栈并打断在途请求 → 内网页面加载中被斩白屏）；90s 快照仍按周期刷新，不误伤私有窗口。
 - 空路由回退：合法但为空的路由快照（`[]`）也触发全量代理回退，反向 bypass 下共享子网目标不再因空 include 集直连。
 - 连接反馈：Tailnet 设置面板在连接期间按状态变化静默刷新（最多 60s），连接完成即显示"已连接 · 代理端口 N"，无需退出重进；状态未变时不重建面板、不闪烁。
-- HTTP 来源门禁放宽：顶层导航只需 `Sec-Fetch-Dest: document`（部分 WebView 构建不发送 `Sec-Fetch-Mode`）；内网页面的同源子资源凭 `Sec-Fetch-Site: same-origin` 放行，覆盖 `Referrer-Policy: no-referrer` 导致 Referer 为空的情况。`same-site` 不单独信任（split-DNS 内网名可能与公网兄弟子域同站），跨站/跨源子资源仍走 Origin/Referer 判定，公网页面借道依旧 403。
-- 拒绝可观测：来源门禁 403 时经 `logf` 记录被判拒的 fetch 元数据（dest/site/mode 及是否存在 Origin/Referer，Origin/Referer 不记录值）；主文档 403/502 时 WebView 侧 toast 提示；Tailnet 设置面板新增"代理诊断"行（当前模式 · 反向 bypass/全量及原因 · 路由条数），点击查看最近代理日志（环形缓冲 200 行，展示最近 10 行，Go 侧已脱敏）。
+- HTTP 来源门禁放宽：顶层导航只需 `Sec-Fetch-Dest: document`（部分 WebView 构建不发送 `Sec-Fetch-Mode`）；内网页面的同源子资源凭 `Sec-Fetch-Site: same-origin` 放行，覆盖 `Referrer-Policy: no-referrer` 导致 Referer 为空的情况。`same-site` 不单独信任（split-DNS 内网名可能与公网兄弟子域同站），跨站/跨源子资源仍走 Origin/Referer 判定，公网页面借道依旧 403。另放行 WebView 由 App 主动发起的顶层导航：此类请求不携带任何 `Sec-Fetch-*`，以 GET + 无 Origin/Referer + 文档 Accept（text/html）+ 浏览器 UA（Mozilla/5.0 且含 AppleWebKit）识别——反向 bypass 可用的 WebView 中渲染器发起的页面请求必带 `Sec-Fetch-Site`（页面 JS 无法伪造/移除），Java 自带网络栈 UA 为 Dalvik 不会误放。
+- 拒绝可观测：来源门禁 403 时经 `logf` 记录被判拒的 fetch 元数据（dest/site/mode 及是否存在 Origin/Referer、Accept 是否为文档、UA 是否浏览器，均不记录值）；主文档 403/502 时 WebView 侧 toast 提示；Tailnet 设置面板新增"代理诊断"行（当前模式 · 反向 bypass/全量及原因 · 路由条数），点击查看"Tailnet 网络状态"（已接受子网路由 + 节点在线/中继/通告路由，`GetProxyDiagnostics` 与 `ListRoutes` 同源快照）与最近代理日志（环形缓冲 200 行，展示最近 10 行，Go 侧已脱敏）；"复制日志"把模式摘要 + 网络状态 + 全部 200 行复制到剪贴板。
 - 路由补取：连接完成后若 `ListRoutes()` 仍为空，按 1/2/5/10s 补取直至非空（RouteAll 在 `waitReady` 后才应用，首取可能竞态为空），之后交回 30s 常规链路。
 

@@ -293,6 +293,9 @@ func (n *Node) authorizeProxyHTTP(req *http.Request) bool {
 		[]byte(req.Header.Get(proxyOriginTokenHeader)), []byte(token)) == 1 {
 		return true
 	}
+	acceptHTML := strings.Contains(strings.ToLower(req.Header.Get("Accept")), "text/html")
+	ua := req.Header.Get("User-Agent")
+	browserUA := strings.Contains(ua, "Mozilla/5.0") && strings.Contains(ua, "AppleWebKit/")
 	// Top-level navigation: the browser tags the destination document. Some
 	// WebView builds only send Sec-Fetch-Dest (not Mode), so the dest alone
 	// is the navigation proof; a subresource fetch never claims document.
@@ -306,6 +309,20 @@ func (n *Node) authorizeProxyHTTP(req *http.Request) bool {
 	if strings.EqualFold(strings.TrimSpace(req.Header.Get("Sec-Fetch-Site")), "same-origin") {
 		return true
 	}
+	// Embedder-initiated navigation: Android WebView's loadUrl (address bar,
+	// retry, history/reload) does not attach Fetch Metadata at all. A request
+	// with no Origin/Referer/Sec-Fetch-* and a document Accept carrying the
+	// browser UA is the app's own top-level navigation, not a page fetch:
+	// modern WebView (Chromium 76+) renderer requests always carry at least
+	// Sec-Fetch-Site (which page JS cannot forge or drop), and the browser UA
+	// excludes the app's own java.net stack (Dalvik UA). Older engines rely on
+	// the UA + Accept heuristic alone.
+	if req.Method == http.MethodGet && req.Header.Get("Origin") == "" &&
+		req.Header.Get("Referer") == "" && req.Header.Get("Sec-Fetch-Dest") == "" &&
+		req.Header.Get("Sec-Fetch-Site") == "" && req.Header.Get("Sec-Fetch-Mode") == "" &&
+		acceptHTML && browserUA {
+		return true
+	}
 	for _, key := range []string{"Origin", "Referer"} {
 		host := proxyOriginHost(req.Header.Get(key))
 		if host != "" && n.isInternalProxyOrigin(host) {
@@ -316,9 +333,10 @@ func (n *Node) authorizeProxyHTTP(req *http.Request) bool {
 	if target == "" && req.URL != nil {
 		target = req.URL.Host
 	}
-	n.logf("http proxy: 403 %s %q: origin gate rejected (dest=%q site=%q mode=%q hasOrigin=%t hasReferer=%t)",
+	n.logf("http proxy: 403 %s %q: origin gate rejected (dest=%q site=%q mode=%q hasOrigin=%t hasReferer=%t acceptHtml=%t browserUa=%t)",
 		req.Method, target, req.Header.Get("Sec-Fetch-Dest"), req.Header.Get("Sec-Fetch-Site"),
-		req.Header.Get("Sec-Fetch-Mode"), req.Header.Get("Origin") != "", req.Header.Get("Referer") != "")
+		req.Header.Get("Sec-Fetch-Mode"), req.Header.Get("Origin") != "", req.Header.Get("Referer") != "",
+		acceptHTML, browserUA)
 	return false
 }
 

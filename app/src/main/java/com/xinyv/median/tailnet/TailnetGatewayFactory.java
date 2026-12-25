@@ -28,6 +28,8 @@ public final class TailnetGatewayFactory {
         @Override public void onForeground() {}
         @Override public String proxyModeSummary() { return "未启用"; }
         @Override public String recentProxyLogs() { return ""; }
+        @Override public String recentProxyLogsFull() { return ""; }
+        @Override public String networkDiagnostics() { return ""; }
     };
 
     private TailnetGatewayFactory() {}
