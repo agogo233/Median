@@ -398,7 +398,7 @@ final class TailnetController implements TailnetGateway {
         if (!connected) return "";
         try {
             return Tsnetbridge.getProxyDiagnostics();
-        } catch (RuntimeException | LinkageError error) {
+        } catch (Exception | LinkageError error) {
             return "";
         }
     }
