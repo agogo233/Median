@@ -313,6 +313,10 @@ public final class MainActivity extends Activity implements Runnable {
     private boolean activityResumed;
     private volatile boolean activityDestroyed;
     private boolean startupReady;
+    // Last fetched "Tailnet 网络状态" block (pre-formatted), cached so the
+    // copy-to-clipboard action can run synchronously without waiting on the
+    // blocking Go bridge call again.
+    private String tailnetNetworkCache = "";
     private final long startupStartedAt = SystemClock.elapsedRealtime();
     private long startupReadyAt;
     private long startupNavigationAt;
@@ -9336,6 +9340,7 @@ public final class MainActivity extends Activity implements Runnable {
                 uiHandler.post(new Runnable() {
                     @Override public void run() {
                         if (activityDestroyed) return;
+                        tailnetNetworkCache = network;
                         showTailnetProxyDiagnosticsDialog(network, logs);
                     }
                 });
@@ -9366,8 +9371,18 @@ public final class MainActivity extends Activity implements Runnable {
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View view) {
                 if (activityDestroyed) return;
-                copyTailnetDiagnostics();
-                toast("已复制代理日志");
+                String[] labels = new String[] { "完整版（本机排障）", "脱敏版（分享用）" };
+                AlertDialog picker = new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("复制诊断日志")
+                        .setItems(labels, new DialogInterface.OnClickListener() {
+                            @Override public void onClick(DialogInterface d, int which) {
+                                boolean full = which == 0;
+                                copyTailnetDiagnostics(full);
+                                toast(full ? "已复制完整代理日志" : "已复制脱敏代理日志");
+                            }
+                        }).create();
+                secureDialog(picker);
+                picker.show();
             }
         });
     }
@@ -9429,26 +9444,59 @@ public final class MainActivity extends Activity implements Runnable {
         }
     }
 
-    /** Copies the full diagnostics (mode + network status + complete log ring) to the clipboard. */
-    private void copyTailnetDiagnostics() {
+    /**
+     * Copies the diagnostics (mode + network status + complete log ring) to the
+     * clipboard synchronously so the paste target always sees fresh content.
+     * {@code full} keeps IP/host/topology for self-debugging; {@code false}
+     * masks IPs, peer host names and relays for sharing.
+     */
+    private void copyTailnetDiagnostics(boolean full) {
         if (tailnet == null) return;
         final String mode = tailnet.proxyModeSummary();
-        final String logs = tailnet.recentProxyLogsFull();
-        fetchTailnetNetwork(new TailnetNetworkConsumer() {
-            @Override public void accept(final String network) {
-                uiHandler.post(new Runnable() {
-                    @Override public void run() {
-                        if (activityDestroyed) return;
-                        ClipboardManager manager = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-                        if (manager == null) return;
-                        StringBuilder text = new StringBuilder(mode);
-                        if (network.length() > 0) text.append("\n\n").append(network);
-                        if (logs.length() > 0) text.append("\n\n").append(logs);
-                        manager.setPrimaryClip(ClipData.newPlainText("Tailnet 代理日志", text.toString()));
-                    }
-                });
-            }
-        });
+        String logs = tailnet.recentProxyLogsFull();
+        if (logs.length() == 0) logs = "（暂无代理日志）";
+        String network = tailnetNetworkCache;
+        if (network.length() > 0) network = full ? network : sanitizeTailnetNetwork(network);
+        if (!full) logs = sanitizeTailnetLog(logs);
+        StringBuilder text = new StringBuilder(mode);
+        if (network.length() > 0) text.append("\n\n").append(network);
+        text.append("\n\n").append(logs);
+        ClipboardManager manager = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        if (manager == null) {
+            toast("剪贴板不可用");
+            return;
+        }
+        manager.setPrimaryClip(ClipData.newPlainText("Tailnet 代理日志", text.toString()));
+    }
+
+    /**
+     * Masks sensitive topology in the pre-formatted "Tailnet 网络状态" block:
+     * last IPv4 octet, whole IPv6, peer host names and relays.
+     */
+    private static String sanitizeTailnetNetwork(String s) {
+        if (s == null || s.length() == 0) return s;
+        s = s.replaceAll("(\\b\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.)\\d{1,3}\\b", "$1*");
+        s = maskIpv6(s);
+        s = s.replaceAll("(· )\\S+( 在线| 离线)", "$1***$2");
+        s = s.replaceAll("(中继 )\\S+", "$1***");
+        return s;
+    }
+
+    /** Masks IPs in the raw log ring (IPv4 last octet, whole IPv6) for sharing. */
+    private static String sanitizeTailnetLog(String s) {
+        if (s == null || s.length() == 0) return s;
+        s = s.replaceAll("(\\b\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.)\\d{1,3}\\b", "$1*");
+        return maskIpv6(s);
+    }
+
+    /** Masks any IPv6 literal (including zero-compressed and v4-mapped) as ***. */
+    private static String maskIpv6(String s) {
+        // Hex-start literals first (covers fd7a:115c:a1e0::1, 1::2, full 8-group).
+        s = s.replaceAll("\\b[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{0,4}){2,7}\\b", "***");
+        // Zero-compressed prefix (::1, ::ffff:..., [::2]:port). No trailing
+        // boundary: the masked v4-mapped tail may end in ".*" which has none.
+        s = s.replaceAll("\\b::[0-9a-fA-F:.]{0,}", "***");
+        return s;
     }
 
     private void showTailnetConfigDialog() {

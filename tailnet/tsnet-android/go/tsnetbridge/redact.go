@@ -7,7 +7,10 @@ import (
 
 // Sensitive-value patterns that must never reach the app-visible log channel.
 var (
-	reAuthKey = regexp.MustCompile(`hskey-auth-[A-Za-z0-9_-]+`)
+	// Tailscale auth keys changed prefix over time: the classic
+	// hskey-auth-* and the current tskey-auth-* (base32). Both must never
+	// reach the app-visible log channel.
+	reAuthKey = regexp.MustCompile(`(?:hs|ts)key-auth-[A-Za-z0-9_-]+`)
 	reURLCred = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*)://([^/@\s:]+):([^/@\s]+)@`)
 	reHexKey  = regexp.MustCompile(`\b[0-9a-fA-F]{32,}\b`)
 )
